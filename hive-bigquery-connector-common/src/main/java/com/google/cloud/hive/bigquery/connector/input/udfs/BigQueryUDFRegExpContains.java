@@ -15,13 +15,16 @@
  */
 package com.google.cloud.hive.bigquery.connector.input.udfs;
 
-/** Converts Hive's modulo operator operator to BigQuery's mod() function. */
+/** Converts Hive's RLIKE/REGEXP operator to BigQuery's REGEXP_CONTAINS() function. */
 public class BigQueryUDFRegExpContains extends BigQueryUDFBase {
 
   public BigQueryUDFRegExpContains() {}
 
   @Override
   public String getDisplayString(String[] children) {
-    return String.format("REGEXP_CONTAINS(%s, r%s)", children[0], children[1]);
+    // Do not prepend `r` (raw string): string literals are already escaped as standard GoogleSQL
+    // string literals in HiveCompat.formatPredicateValue(), and non-literal pattern expressions
+    // (such as columns) would also be broken by a raw-string prefix.
+    return String.format("REGEXP_CONTAINS(%s, %s)", children[0], children[1]);
   }
 }

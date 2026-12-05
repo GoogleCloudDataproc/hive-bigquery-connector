@@ -30,5 +30,9 @@ public class BigQueryConstantDescTest extends BigQueryConstantDescTestBase {
         new BigQueryConstantDesc(
             TypeInfoFactory.timestampLocalTZTypeInfo, "2010-10-10 1:2:3.123456");
     assertEquals("TIMESTAMP'2010-10-10 1:2:3.123456'", desc.getExprString());
+    assertEquals(
+        "TIMESTAMP'2010-10-10\\' OR 1=1'",
+        new BigQueryConstantDesc(TypeInfoFactory.timestampLocalTZTypeInfo, "2010-10-10' OR 1=1")
+            .getExprString());
   }
 }
