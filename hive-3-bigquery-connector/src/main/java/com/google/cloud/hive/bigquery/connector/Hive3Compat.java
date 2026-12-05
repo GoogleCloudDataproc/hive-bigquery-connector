@@ -238,7 +238,7 @@ public class Hive3Compat extends HiveCompat {
   @Override
   public String formatPredicateValue(TypeInfo typeInfo, Object value) {
     if (value != null && typeInfo instanceof TimestampLocalTZTypeInfo) {
-      return "TIMESTAMP'" + value + "'";
+      return "TIMESTAMP'" + escapeStringLiteral(value.toString()) + "'";
     }
     return super.formatPredicateValue(typeInfo, value);
   }

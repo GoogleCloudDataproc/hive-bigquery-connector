@@ -29,6 +29,25 @@ public class UDFTest extends UDFTestBase {
   // Other tests are from the super-class
 
   @Test
+  public void testRegExprContains() {
+    String expression =
+        translateUDF(
+            new GenericUDFRegExp(),
+            Arrays.asList(
+                new ExprNodeConstantDesc(TypeInfoFactory.stringTypeInfo, "abcd"),
+                new ExprNodeConstantDesc(TypeInfoFactory.stringTypeInfo, "xyz")));
+    assertEquals("REGEXP_CONTAINS('abcd', 'xyz')", expression);
+
+    String regexWithEscapes =
+        translateUDF(
+            new GenericUDFRegExp(),
+            Arrays.asList(
+                new ExprNodeConstantDesc(TypeInfoFactory.stringTypeInfo, "abcd"),
+                new ExprNodeConstantDesc(TypeInfoFactory.stringTypeInfo, "\\d+'\\")));
+    assertEquals("REGEXP_CONTAINS('abcd', '\\\\d+\\'\\\\')", regexWithEscapes);
+  }
+
+  @Test
   public void testCastTimestamp() {
     String expression =
         translateUDF(

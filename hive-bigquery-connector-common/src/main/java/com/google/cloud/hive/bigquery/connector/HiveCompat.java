@@ -55,17 +55,9 @@ public abstract class HiveCompat {
   protected final Cache<Object, Object> cache = CacheBuilder.newBuilder().build();
 
   private static final List<String> SIMPLE_TYPES =
-      ImmutableList.of(
-          "tinyint",
-          "smallint",
-          "int",
-          "bigint",
-          "float",
-          "double",
-          "char",
-          "varchar",
-          "string",
-          "boolean");
+      ImmutableList.of("tinyint", "smallint", "int", "bigint", "float", "double", "boolean");
+
+  private static final char[] HEX_DIGITS = "0123456789abcdef".toCharArray();
 
   private static final Logger LOG = LoggerFactory.getLogger(HiveCompat.class);
 
@@ -458,6 +450,56 @@ public abstract class HiveCompat {
     return result;
   }
 
+  /**
+   * Escapes a string value for safe inclusion inside a single-quoted BigQuery GoogleSQL string
+   * literal. Escapes backslashes, single quotes, newlines, carriage returns, and NUL bytes so user
+   * input cannot break out of the literal or produce syntax errors.
+   */
+  protected static String escapeStringLiteral(String value) {
+    StringBuilder sb = new StringBuilder(value.length());
+    for (int i = 0; i < value.length(); i++) {
+      char c = value.charAt(i);
+      switch (c) {
+        case '\\':
+          sb.append("\\\\");
+          break;
+        case '\'':
+          sb.append("\\'");
+          break;
+        case '\n':
+          sb.append("\\n");
+          break;
+        case '\r':
+          sb.append("\\r");
+          break;
+        case '\0':
+          sb.append("\\x00");
+          break;
+        default:
+          sb.append(c);
+          break;
+      }
+    }
+    return sb.toString();
+  }
+
+  /**
+   * Formats raw bytes as a BigQuery GoogleSQL BYTES literal using {@code \xHH} hex escapes. Hex
+   * encoding avoids platform-charset decoding corruption and prevents literal breakout regardless
+   * of byte contents.
+   */
+  protected static String formatBinaryLiteral(byte[] bytes) {
+    StringBuilder sb = new StringBuilder(bytes.length * 4 + 3);
+    sb.append("B'");
+    for (byte b : bytes) {
+      sb.append("\\x");
+      sb.append(HEX_DIGITS[(b >>> 4) & 0x0f]);
+      sb.append(HEX_DIGITS[b & 0x0f]);
+    }
+    sb.append('\'');
+    return sb.toString();
+  }
+
   /** Format the value of the predicate (i.e. WHERE clause item) to be compatible with BigQuery. */
   public String formatPredicateValue(TypeInfo typeInfo, Object value) {
     if (value == null) {
@@ -466,17 +508,17 @@ public abstract class HiveCompat {
     if (typeInfo.equals(stringTypeInfo)
         || typeInfo instanceof CharTypeInfo
         || typeInfo instanceof VarcharTypeInfo) {
-      return "'" + value + "'";
+      return "'" + escapeStringLiteral(value.toString()) + "'";
     }
     if (typeInfo.equals(binaryTypeInfo)) {
       byte[] bytes = (byte[]) value;
-      return "B'" + new String(bytes) + "'";
+      return formatBinaryLiteral(bytes);
     }
     if (typeInfo.equals(dateTypeInfo)) {
-      return "DATE'" + value + "'";
+      return "DATE'" + escapeStringLiteral(value.toString()) + "'";
     }
     if (typeInfo.equals(timestampTypeInfo)) {
-      return "DATETIME'" + value + "'";
+      return "DATETIME'" + escapeStringLiteral(value.toString()) + "'";
     }
     if (typeInfo.equals(intervalDayTimeTypeInfo)) {
       HiveIntervalDayTime intervalDayTime = (HiveIntervalDayTime) value;
