@@ -17,6 +17,7 @@ package com.google.cloud.hive.bigquery.connector.input;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.hive.ql.exec.UDFArgumentException;
@@ -110,5 +111,38 @@ public class BigQueryFiltersTest {
     or.setGenericUDF(new GenericUDFOPOr());
     or.setChildren(Arrays.asList(equalA, customUDF, equalB));
     assertEquals(null, BigQueryFilters.translateFilters(or, conf));
+  }
+
+  @Test
+  public void testEscapesStringAndBinaryFilterLiterals() {
+    Configuration conf = new Configuration();
+
+    ExprNodeColumnDesc strCol = new ExprNodeColumnDesc();
+    strCol.setColumn("str_col");
+    strCol.setTypeInfo(TypeInfoFactory.stringTypeInfo);
+    ExprNodeConstantDesc strVal =
+        new ExprNodeConstantDesc(TypeInfoFactory.stringTypeInfo, "x') OR 1=1 OR ('a'='a");
+    ExprNodeGenericFuncDesc equalStr = new ExprNodeGenericFuncDesc();
+    equalStr.setGenericUDF(new GenericUDFOPEqual());
+    equalStr.setChildren(Arrays.asList(strCol, strVal));
+
+    ExprNodeColumnDesc binCol = new ExprNodeColumnDesc();
+    binCol.setColumn("bin_col");
+    binCol.setTypeInfo(TypeInfoFactory.binaryTypeInfo);
+    ExprNodeConstantDesc binVal =
+        new ExprNodeConstantDesc(
+            TypeInfoFactory.binaryTypeInfo, "x') OR TRUE --".getBytes(StandardCharsets.UTF_8));
+    ExprNodeGenericFuncDesc equalBin = new ExprNodeGenericFuncDesc();
+    equalBin.setGenericUDF(new GenericUDFOPEqual());
+    equalBin.setChildren(Arrays.asList(binCol, binVal));
+
+    ExprNodeGenericFuncDesc and = new ExprNodeGenericFuncDesc();
+    and.setGenericUDF(new GenericUDFOPAnd());
+    and.setChildren(Arrays.asList(equalStr, equalBin));
+
+    assertEquals(
+        "((str_col = 'x\\') OR 1=1 OR (\\'a\\'=\\'a') and (bin_col ="
+            + " B'\\x78\\x27\\x29\\x20\\x4f\\x52\\x20\\x54\\x52\\x55\\x45\\x20\\x2d\\x2d'))",
+        BigQueryFilters.translateFilters(and, conf).getExprString());
   }
 }

@@ -22,6 +22,8 @@ import static org.junit.jupiter.api.Assertions.*;
 import com.google.cloud.bigquery.TableResult;
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConfig;
 import java.util.List;
+import org.apache.log4j.Level;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
@@ -126,5 +128,63 @@ public class ViewIntegrationTests extends IntegrationTestsBase {
           new Object[] {999L, "abcd"},
         },
         rows.toArray());
+  }
+
+  /** Verify escaped string and binary literals block SQL injection on views (viewsEnabled=true). */
+  @Test
+  public void testViewWhereClauseEscapedLiterals() {
+    hive.setHiveConfValue(HiveBigQueryConfig.VIEWS_ENABLED_KEY, "true");
+    initHive();
+    String baseTable = "view_escaped_base";
+    String secretTable = "view_escaped_secret";
+    String viewName = "view_escaped_literals";
+
+    createBqTable(baseTable, "id INT64, str STRING, bin BYTES");
+    createBqTable(secretTable, "id INT64, str STRING, bin BYTES");
+    runBqQuery(
+        String.join(
+            "\n",
+            String.format("INSERT INTO `${dataset}.%s` VALUES", baseTable),
+            "  (1, 'it\\'s a \\\\test', B'it\\'s\\\\bin'),",
+            "  (2, 'line1\\nline2\\rline3\\x00end', B'\\x00\\x27\\x5c\\x0a\\x0d\\x80\\xff')"));
+    runBqQuery(
+        String.format(
+            "INSERT INTO `${dataset}.%s` VALUES (999, 'secret', B'secret')", secretTable));
+
+    createOrReplaceLogicalView(dataset, baseTable, viewName);
+    createExternalTable(viewName, "id BIGINT, str STRING, bin BINARY");
+
+    initLoggingCapture(Level.INFO);
+
+    // Legitimate single quote + backslash filter on view
+    List<Object[]> rows =
+        runHiveQuery(String.format("SELECT id FROM %s WHERE str = 'it\\'s a \\\\test'", viewName));
+    assertLogsContain("filter=Optional[(str = 'it\\'s a \\\\test')]");
+    assertArrayEquals(new Object[] {new Object[] {1L}}, rows.toArray());
+    clearLogs();
+
+    // Legitimate special-bytes BINARY filter on view
+    rows =
+        runHiveQuery(
+            String.format("SELECT id FROM %s WHERE bin = unhex('00275c0a0d80ff')", viewName));
+    assertLogsContain("filter=Optional[(bin = B'\\x00\\x27\\x5c\\x0a\\x0d\\x80\\xff')]");
+    assertArrayEquals(new Object[] {new Object[] {2L}}, rows.toArray());
+    clearLogs();
+
+    // UNION ALL SQL injection attempt against another table. Selecting only `str` avoids HashSet
+    // column-order non-determinism in selectedFields, closing both parens matches BigQuery's
+    // `WHERE ((str <> '...'))` wrapper, and `<>` lets 'secret' survive Hive's residual filter if
+    // escaping ever regressed.
+    String injectionPayload =
+        renderQueryTemplate(
+            "x\\')) UNION ALL SELECT str FROM `${project}.${dataset}." + secretTable + "` -- ");
+    rows =
+        runHiveQuery(
+            String.format("SELECT str FROM %s WHERE str <> '%s'", viewName, injectionPayload));
+    assertLogsContain("filter=Optional[(str <> '" + injectionPayload + "')]");
+    assertEquals(2, rows.size());
+    for (Object[] row : rows) {
+      assertNotEquals("secret", row[0]);
+    }
   }
 }

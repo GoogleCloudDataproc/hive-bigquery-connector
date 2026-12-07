@@ -26,6 +26,7 @@ import java.time.Instant;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 import org.apache.hadoop.hive.conf.HiveConf;
+import org.apache.log4j.Level;
 import org.codehaus.jackson.map.ObjectMapper;
 import org.codehaus.jackson.type.TypeReference;
 import org.junit.jupiter.api.Test;
@@ -799,5 +800,76 @@ public class ReadIntegrationTests extends IntegrationTestsBase {
           new Object[] {3, "{\"address\":{\"id\":\"ccc\"}}"}
         },
         rows.toArray());
+  }
+
+  // -----------------------------------------------------------------------------------------------
+
+  /** Verify escaped string, binary, and RLIKE literals work in Storage Read API row_restriction. */
+  @Test
+  public void testWhereClauseEscapedLiterals() {
+    initHive();
+    String tableName = "escaped_literals";
+    createExternalTable(
+        tableName, "id BIGINT, str STRING, bin BINARY", "id INT64, str STRING, bin BYTES");
+    runBqQuery(
+        String.join(
+            "\n",
+            String.format("INSERT INTO `${dataset}.%s` VALUES", tableName),
+            "  (1, 'it\\'s a \\\\test', B'it\\'s\\\\bin'),",
+            "  (2, 'line1\\nline2\\rline3\\x00end', B'\\x00\\x27\\x5c\\x0a\\x0d\\x80\\xff'),",
+            "  (3, 'foo\\\\', B'abc'),",
+            "  (4, 'digits999', B'other'),",
+            "  (5, 'safe', B'safe')"));
+
+    initLoggingCapture(Level.INFO);
+
+    // Single quote and backslash in STRING literal
+    List<Object[]> rows =
+        runHiveQuery(String.format("SELECT id FROM %s WHERE str = 'it\\'s a \\\\test'", tableName));
+    assertLogsContain("filter=Optional[(str = 'it\\'s a \\\\test')]");
+    assertArrayEquals(new Object[] {new Object[] {1L}}, rows.toArray());
+    clearLogs();
+
+    // Trailing backslash in STRING literal
+    rows = runHiveQuery(String.format("SELECT id FROM %s WHERE str = 'foo\\\\'", tableName));
+    assertLogsContain("filter=Optional[(str = 'foo\\\\')]");
+    assertArrayEquals(new Object[] {new Object[] {3L}}, rows.toArray());
+    clearLogs();
+
+    // Newline, carriage return, and NUL byte in STRING literal
+    rows =
+        runHiveQuery(
+            String.format(
+                "SELECT id FROM %s WHERE str = 'line1\\nline2\\rline3\\000end'", tableName));
+    assertLogsContain("filter=Optional[(str = 'line1\\nline2\\rline3\\x00end')]");
+    assertArrayEquals(new Object[] {new Object[] {2L}}, rows.toArray());
+    clearLogs();
+
+    // SQL injection payload in STRING literal must not break out or error
+    rows =
+        runHiveQuery(
+            String.format(
+                "SELECT id FROM %s WHERE str = 'x\\') OR 1=1 OR (\\'a\\'=\\'a'", tableName));
+    assertLogsContain("filter=Optional[(str = 'x\\') OR 1=1 OR (\\'a\\'=\\'a')]");
+    assertThat(rows).isEmpty();
+    clearLogs();
+
+    // BINARY literal with NUL, single quote, backslash, CR, LF, and non-UTF-8 bytes
+    rows =
+        runHiveQuery(
+            String.format("SELECT id FROM %s WHERE bin = unhex('00275c0a0d80ff')", tableName));
+    assertLogsContain("filter=Optional[(bin = B'\\x00\\x27\\x5c\\x0a\\x0d\\x80\\xff')]");
+    assertArrayEquals(new Object[] {new Object[] {2L}}, rows.toArray());
+    clearLogs();
+
+    // RLIKE with backslash escape class (\d+) and single quote
+    rows =
+        runHiveQuery(
+            String.format("SELECT id FROM %s WHERE str RLIKE '^digits\\\\d+$'", tableName));
+    assertArrayEquals(new Object[] {new Object[] {4L}}, rows.toArray());
+    clearLogs();
+
+    rows = runHiveQuery(String.format("SELECT id FROM %s WHERE str RLIKE 'it\\'s'", tableName));
+    assertArrayEquals(new Object[] {new Object[] {1L}}, rows.toArray());
   }
 }
