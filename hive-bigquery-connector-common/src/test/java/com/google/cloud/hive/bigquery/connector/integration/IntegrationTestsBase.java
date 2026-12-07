@@ -85,13 +85,15 @@ public abstract class IntegrationTestsBase {
     testBucketName = getTestBucket();
 
     // Create the temp bucket for indirect writes if it does not exist.
-    try {
-      createBucket(testBucketName);
-    } catch (StorageException e) {
-      if (e.getCode() == 409) {
-        // The bucket already exists, which is okay.
-      } else {
-        throw new RuntimeException(e);
+    if (!bucketExists(testBucketName)) {
+      try {
+        createBucket(testBucketName);
+      } catch (StorageException e) {
+        if (e.getCode() == 409) {
+          // The bucket already exists, which is okay.
+        } else {
+          throw new RuntimeException(e);
+        }
       }
     }
 
@@ -318,6 +320,13 @@ public abstract class IntegrationTestsBase {
     System.getProperties()
         .setProperty(
             "fs.gs.impl", "com.google.cloud.hadoop.fs.gcs.GoogleHadoopFileSystem"); // GCS Connector
+    String credsPath = System.getenv("GOOGLE_APPLICATION_CREDENTIALS");
+    if (credsPath != null && isImpersonatedServiceAccountAdc(credsPath)) {
+      System.getProperties()
+          .setProperty(
+              "fs.gs.auth.access.token.provider.impl",
+              GoogleCredentialsAccessTokenProvider.class.getName());
+    }
 
     // This is needed to avoid an odd exception when running the tests with Tez and Hadoop 3.
     // Similar issue to what's described in https://issues.apache.org/jira/browse/HIVE-24734
@@ -335,6 +344,18 @@ public abstract class IntegrationTestsBase {
 
     hive.start();
     runHiveQuery("CREATE DATABASE source_db");
+  }
+
+  private static boolean isImpersonatedServiceAccountAdc(String credsPath) {
+    try {
+      String content =
+          new String(
+              java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(credsPath)),
+              StandardCharsets.UTF_8);
+      return content.contains("\"impersonated_service_account\"");
+    } catch (java.io.IOException e) {
+      return false;
+    }
   }
 
   public void checkThatWorkDirsHaveBeenCleaned() {

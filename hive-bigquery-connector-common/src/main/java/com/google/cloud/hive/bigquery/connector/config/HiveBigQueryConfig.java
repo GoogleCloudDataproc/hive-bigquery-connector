@@ -679,4 +679,19 @@ public class HiveBigQueryConfig
   public java.util.Optional<String> getGpn() {
     return gpn.toJavaUtil();
   }
+
+  @Override
+  public java.util.Optional<ImmutableList<String>> getCredentialsScopes() {
+    return java.util.Optional.empty();
+  }
+
+  @Override
+  public java.util.Optional<String> getCatalogProjectId() {
+    return java.util.Optional.empty();
+  }
+
+  @Override
+  public java.util.Optional<String> getCatalogLocation() {
+    return java.util.Optional.empty();
+  }
 }

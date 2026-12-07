@@ -57,6 +57,7 @@
           <version>${project.version}</version>
           <classifier>shaded</classifier>
           <scope>provided</scope>
+          <optional>true</optional>
         </dependency>
       </dependencies>
     </profile>
@@ -69,6 +70,7 @@
           <version>${project.version}</version>
           <classifier>shaded</classifier>
           <scope>provided</scope>
+          <optional>true</optional>
         </dependency>
       </dependencies>
     </profile>
@@ -81,6 +83,7 @@
           <version>${project.version}</version>
           <classifier>shaded</classifier>
           <scope>provided</scope>
+          <optional>true</optional>
         </dependency>
       </dependencies>
     </profile>
@@ -93,6 +96,20 @@
           <version>${project.version}</version>
           <classifier>shaded</classifier>
           <scope>provided</scope>
+          <optional>true</optional>
+        </dependency>
+      </dependencies>
+    </profile>
+    <profile>
+      <id>dataproc22</id>
+      <dependencies>
+        <dependency>
+          <groupId>${project.groupId}</groupId>
+          <artifactId>shaded-deps-dataproc22</artifactId>
+          <version>${project.version}</version>
+          <classifier>shaded</classifier>
+          <scope>provided</scope>
+          <optional>true</optional>
         </dependency>
       </dependencies>
     </profile>
@@ -118,11 +135,6 @@
       <plugin>
         <groupId>org.codehaus.mojo</groupId>
         <artifactId>exec-maven-plugin</artifactId>
-      </plugin>
-
-      <plugin>
-        <groupId>org.apache.maven.plugins</groupId>
-        <artifactId>maven-assembly-plugin</artifactId>
       </plugin>
 
       <plugin>

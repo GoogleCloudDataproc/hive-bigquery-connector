@@ -2,6 +2,7 @@
 
 ## Next
 
+* Upgraded bundled dependencies, added shading verification, and updated Maven Central publishing URL to remediate CVEs.
 * Added support for Dataproc 2.2.
 * Added support for customer-managed encryption key (CMEK).
 * Added support for Pig and HCatalog.
