@@ -887,26 +887,37 @@ public abstract class ReadIntegrationTestsBase extends IntegrationTestsBase {
     createOrReplaceLogicalView(dataset, baseTable, viewName);
     createExternalTable(viewName, "id BIGINT, str STRING, bin BINARY");
 
+    initLoggingCapture(Level.INFO);
+
     // Legitimate single quote + backslash filter on view
     List<Object[]> rows =
         runHiveQuery(String.format("SELECT id FROM %s WHERE str = 'it\\'s a \\\\test'", viewName));
+    assertLogsContain("filter=Optional[(str = 'it\\'s a \\\\test')]");
     assertArrayEquals(new Object[] {new Object[] {1L}}, rows.toArray());
+    clearLogs();
 
     // Legitimate special-bytes BINARY filter on view
     rows =
         runHiveQuery(
             String.format("SELECT id FROM %s WHERE bin = unhex('00275c0a0d80ff')", viewName));
+    assertLogsContain("filter=Optional[(bin = B'\\x00\\x27\\x5c\\x0a\\x0d\\x80\\xff')]");
     assertArrayEquals(new Object[] {new Object[] {2L}}, rows.toArray());
+    clearLogs();
 
-    // UNION ALL SQL injection attempt against another table must return 0 rows and not error
+    // UNION ALL SQL injection attempt against another table. Selecting only `str` avoids HashSet
+    // column-order non-determinism in selectedFields, closing both parens matches BigQuery's
+    // `WHERE ((str <> '...'))` wrapper, and `<>` lets 'secret' survive Hive's residual filter if
+    // escaping ever regressed.
     String injectionPayload =
         renderQueryTemplate(
-            "x\\') UNION ALL SELECT id, str, bin FROM `${project}.${dataset}."
-                + secretTable
-                + "` -- ");
+            "x\\')) UNION ALL SELECT str FROM `${project}.${dataset}." + secretTable + "` -- ");
     rows =
         runHiveQuery(
-            String.format("SELECT id FROM %s WHERE str = '%s'", viewName, injectionPayload));
-    assertThat(rows).isEmpty();
+            String.format("SELECT str FROM %s WHERE str <> '%s'", viewName, injectionPayload));
+    assertLogsContain("filter=Optional[(str <> '" + injectionPayload + "')]");
+    assertEquals(2, rows.size());
+    for (Object[] row : rows) {
+      assertNotEquals("secret", row[0]);
+    }
   }
 }
