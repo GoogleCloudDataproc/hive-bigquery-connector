@@ -16,7 +16,18 @@
 
 JAR_FILE="$1"
 
-jar tvf "${JAR_FILE}" | \
+if [ -z "${JAR_FILE}" ] || [ ! -f "${JAR_FILE}" ] || [ ! -s "${JAR_FILE}" ]; then
+  echo "Error: JAR file '${JAR_FILE}' does not exist or is empty."
+  exit 1
+fi
+
+JAR_ENTRIES=$(jar tvf "${JAR_FILE}")
+if [ $? -ne 0 ]; then
+  echo "jar failed on ${JAR_FILE}"
+  exit 1
+fi
+
+printf '%s\n' "${JAR_ENTRIES}" | \
   grep -v META-INF | \
   grep -E "\.class$" | \
   grep -v com/google/cloud/hive/bigquery
