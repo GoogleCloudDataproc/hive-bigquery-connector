@@ -22,14 +22,14 @@ import org.apache.log4j.spi.LoggingEvent;
 
 /** Used to capture logs during integration tests. */
 public class TestLogAppender extends AppenderSkeleton {
-  private List<LoggingEvent> logs = new ArrayList<>();
+  private final List<LoggingEvent> logs = new ArrayList<>();
 
   @Override
-  protected void append(LoggingEvent loggingEvent) {
+  protected synchronized void append(LoggingEvent loggingEvent) {
     logs.add(loggingEvent);
   }
 
-  public List<LoggingEvent> getLogs() {
+  public synchronized List<LoggingEvent> getLogs() {
     return new ArrayList<>(logs);
   }
 
@@ -41,7 +41,7 @@ public class TestLogAppender extends AppenderSkeleton {
     return false;
   }
 
-  public void clear() {
-    logs = new ArrayList<>();
+  public synchronized void clear() {
+    logs.clear();
   }
 }
