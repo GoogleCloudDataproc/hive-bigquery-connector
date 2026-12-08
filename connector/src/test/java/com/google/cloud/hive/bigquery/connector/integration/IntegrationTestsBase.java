@@ -71,6 +71,7 @@ public class IntegrationTestsBase {
   protected HiveShell hive;
 
   protected TestLogAppender testLogAppender = new TestLogAppender();
+  private Level originalLogLevel;
 
   @BeforeAll
   public static void setUpAll() {
@@ -130,6 +131,10 @@ public class IntegrationTestsBase {
   public void tearDownEach(TestInfo testInfo) {
     Logger rootLogger = Logger.getRootLogger();
     rootLogger.removeAppender(testLogAppender);
+    if (originalLogLevel != null) {
+      rootLogger.setLevel(originalLogLevel);
+      originalLogLevel = null;
+    }
     testLogAppender.clear();
     if (tempGcsDir != null && tempGcsDir.startsWith(TEMP_GCS_DIR_PREFIX)) {
       emptyGcsDir(testBucketName, tempGcsDir);
@@ -139,6 +144,9 @@ public class IntegrationTestsBase {
 
   public void initLoggingCapture(Level level) {
     Logger rootLogger = Logger.getRootLogger();
+    if (originalLogLevel == null) {
+      originalLogLevel = rootLogger.getLevel();
+    }
     rootLogger.setLevel(level);
     rootLogger.addAppender(testLogAppender);
   }
