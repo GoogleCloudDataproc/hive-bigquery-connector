@@ -10,7 +10,7 @@ See the details in [CHANGES.md](CHANGES.md).
 
 ## Version support
 
-This connector supports [Dataproc](https://cloud.google.com/dataproc) 2.0 and 2.1.
+This connector supports [Dataproc](https://cloud.google.com/dataproc) 2.0, 2.1, and 2.2.
 
 For Hadoop clusters other than Dataproc, the connector has been tested with the following
 software versions:
