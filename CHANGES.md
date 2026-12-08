@@ -3,6 +3,7 @@
 ## Next
 
 * Escape string and binary literals in pushed-down BigQuery predicates (backport of PR #133).
+* Upgrade bundled dependencies, shading verification, and Maven Central publishing URL to remediate CVEs.
 
 ## 2.0.3 - 2023-06-22
 

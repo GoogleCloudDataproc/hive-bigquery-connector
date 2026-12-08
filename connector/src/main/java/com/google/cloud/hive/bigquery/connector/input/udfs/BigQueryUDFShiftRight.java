@@ -15,7 +15,7 @@
  */
 package com.google.cloud.hive.bigquery.connector.input.udfs;
 
-/** Converts Hive's shiftright() function to BigQuery's `>>` operator */
+/** Converts Hive's shiftright() function to BigQuery's {@code >>} operator. */
 public class BigQueryUDFShiftRight extends BigQueryUDFBase {
 
   public BigQueryUDFShiftRight() {}

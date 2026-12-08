@@ -70,6 +70,8 @@ public class DirectUtils {
         tablePath,
         schema,
         HiveBigQueryConfig.getDefaultBigQueryClientRetrySettings(),
-        Optional.of(HiveBigQueryConfig.getTraceId(jobConf)));
+        Optional.of(HiveBigQueryConfig.getTraceId(jobConf)),
+        0,
+        false);
   }
 }

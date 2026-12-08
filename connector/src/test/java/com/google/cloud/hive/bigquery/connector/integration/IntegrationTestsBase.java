@@ -78,11 +78,15 @@ public class IntegrationTestsBase {
     testBucketName = getTestBucket();
 
     // Create the temp bucket for indirect writes if it does not exist.
-    try {
-      createBucket(testBucketName);
-    } catch (StorageException e) {
-      if (e.getCode() == 409) {
-        // The bucket already exists, which is okay.
+    if (!bucketExists(testBucketName)) {
+      try {
+        createBucket(testBucketName);
+      } catch (StorageException e) {
+        if (e.getCode() == 409) {
+          // The bucket already exists, which is okay.
+        } else {
+          throw new RuntimeException(e);
+        }
       }
     }
 

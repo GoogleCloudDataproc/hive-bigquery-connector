@@ -23,6 +23,8 @@ import com.google.cloud.bigquery.connector.common.BigQueryClient;
 import com.google.cloud.bigquery.connector.common.BigQueryClientFactory;
 import com.google.cloud.bigquery.connector.common.BigQueryConnectorException;
 import com.google.cloud.bigquery.connector.common.BigQueryUtil;
+import com.google.cloud.bigquery.connector.common.ComparisonResult;
+import com.google.cloud.bigquery.connector.common.JobOperation;
 import com.google.cloud.bigquery.storage.v1.BatchCommitWriteStreamsRequest;
 import com.google.cloud.bigquery.storage.v1.BatchCommitWriteStreamsResponse;
 import com.google.cloud.bigquery.storage.v1.BigQueryWriteClient;
@@ -82,14 +84,17 @@ public class DirectWriterContext {
     if (bigQueryClient.tableExists(tableId)) {
       TableInfo destinationTable = bigQueryClient.getTable(tableId);
       com.google.cloud.bigquery.Schema tableSchema = destinationTable.getDefinition().getSchema();
-      Preconditions.checkArgument(
+      ComparisonResult comparisonResult =
           BigQueryUtil.schemaWritable(
               tableSchema,
               bigQuerySchema, /* regardFieldOrder */
               false,
-              enableModeCheckForSchemaFields),
+              enableModeCheckForSchemaFields);
+      Preconditions.checkArgument(
+          comparisonResult.valuesAreEqual(),
           new BigQueryConnectorException.InvalidSchemaException(
-              "Destination table's schema is not compatible with query's" + " schema"));
+              "Destination table's schema is not compatible with query's schema: "
+                  + comparisonResult.makeMessage()));
       deleteTableOnAbort = false;
       return destinationTable.getTableId();
     } else {
@@ -98,7 +103,8 @@ public class DirectWriterContext {
           .createTable(
               tableId,
               bigQuerySchema,
-              BigQueryClient.CreateTableOptions.of(Optional.empty(), Collections.emptyMap()))
+              BigQueryClient.CreateTableOptions.of(
+                  Optional.empty(), Collections.emptyMap(), Optional.empty()))
           .getTableId();
     }
   }
@@ -134,7 +140,7 @@ public class DirectWriterContext {
           destinationTableId);
       Job overwriteJob =
           bigQueryClient.overwriteDestinationWithTemporary(tableIdToWrite, destinationTableId);
-      BigQueryClient.waitForJob(overwriteJob);
+      bigQueryClient.waitForJob(overwriteJob, JobOperation.OVERWRITE_TRANSACTION);
     }
   }
 
