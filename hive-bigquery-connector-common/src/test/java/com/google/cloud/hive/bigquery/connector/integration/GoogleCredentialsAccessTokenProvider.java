@@ -29,7 +29,7 @@ import org.apache.hadoop.conf.Configuration;
 public class GoogleCredentialsAccessTokenProvider implements AccessTokenProvider {
 
   private Configuration conf;
-  private AccessToken accessToken = new AccessToken("", -1L);
+  private volatile AccessToken accessToken = new AccessToken("", -1L);
 
   @Override
   public AccessToken getAccessToken() {
