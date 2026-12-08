@@ -52,9 +52,9 @@ case "$ACTION" in
     $MVN install -DskipTests -P"${HIVE1_PROFILE}"
     # Install the shaded dependencies and the connector for Hive 2 (all the other shaded & parent modules have already been installed with the previous command).
     # The later unittest/integrationtest steps call surefire/failsafe directly, so they only find tests in modules compiled here.
-    $MVN install -DskipTests -P"${HIVE2_PROFILE}" -pl ${HIVE2_SHADED_DEPS},${HIVE2_CONNECTOR}
+    $MVN install -DskipTests -P"${HIVE2_PROFILE}" -pl "${HIVE2_SHADED_DEPS},${HIVE2_CONNECTOR}"
     # Install the shaded dependencies and the connector for Hive 3 (all the other shaded & parent modules have already been installed with the previous command)
-    $MVN install -DskipTests -P"${HIVE3_PROFILE}" -pl ${HIVE3_SHADED_DEPS},${HIVE3_CONNECTOR}
+    $MVN install -DskipTests -P"${HIVE3_PROFILE}" -pl "${HIVE3_SHADED_DEPS},${HIVE3_CONNECTOR}"
     exit
     ;;
 
