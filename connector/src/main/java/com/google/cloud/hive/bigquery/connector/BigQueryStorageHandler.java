@@ -20,6 +20,7 @@ import com.google.cloud.bigquery.connector.common.BigQueryClientModule;
 import com.google.cloud.bigquery.connector.common.BigQueryUtil;
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConfig;
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConnectorModule;
+import com.google.cloud.hive.bigquery.connector.config.TablePropertiesValidator;
 import com.google.cloud.hive.bigquery.connector.input.BigQueryInputFormat;
 import com.google.cloud.hive.bigquery.connector.output.BigQueryOutputCommitter;
 import com.google.cloud.hive.bigquery.connector.output.BigQueryOutputFormat;
@@ -31,6 +32,7 @@ import com.google.inject.Injector;
 import java.io.IOException;
 import java.util.Map;
 import java.util.Properties;
+import java.util.SortedSet;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.hive.conf.HiveConf;
@@ -149,8 +151,27 @@ public class BigQueryStorageHandler implements HiveStoragePredicateHandler, Hive
     }
   }
 
+  /**
+   * Fails the query if the table or SerDe properties contain credential, impersonation, or
+   * connector-internal keys. Hive calls the configure*JobProperties methods on HiveServer2 at
+   * compile time, before any split or task is created and before Hive copies the table properties
+   * into the job configuration, where they can no longer be told apart from cluster settings.
+   */
+  private static void validateTableProperties(TableDesc tableDesc) {
+    Properties tableProperties = tableDesc.getProperties();
+    SortedSet<String> deniedKeys = TablePropertiesValidator.findDeniedKeys(tableProperties);
+    if (!deniedKeys.isEmpty()) {
+      String tableName =
+          tableProperties == null ? tableDesc.getTableName() : tableProperties.getProperty("name");
+      throw new IllegalArgumentException(
+          TablePropertiesValidator.readWriteErrorMessage(tableName, deniedKeys));
+    }
+  }
+
   @Override
   public void configureOutputJobProperties(TableDesc tableDesc, Map<String, String> jobProperties) {
+    validateTableProperties(tableDesc);
+
     // A workaround for mr mode, as MapRedTask.execute resets mapred.output.committer.class
     conf.set(HiveBigQueryConfig.THIS_IS_AN_OUTPUT_JOB, "true");
 
@@ -171,7 +192,7 @@ public class BigQueryStorageHandler implements HiveStoragePredicateHandler, Hive
 
   @Override
   public void configureInputJobProperties(TableDesc tableDesc, Map<String, String> jobProperties) {
-    // Do nothing
+    validateTableProperties(tableDesc);
   }
 
   @Override

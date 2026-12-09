@@ -26,6 +26,7 @@ import com.google.cloud.bigquery.connector.common.BigQueryCredentialsSupplier;
 import com.google.cloud.bigquery.connector.common.BigQueryUtil;
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConfig;
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConnectorModule;
+import com.google.cloud.hive.bigquery.connector.config.TablePropertiesValidator;
 import com.google.cloud.hive.bigquery.connector.output.BigQueryOutputCommitter;
 import com.google.cloud.hive.bigquery.connector.utils.JobUtils;
 import com.google.cloud.hive.bigquery.connector.utils.JobUtils.CleanMessage;
@@ -44,6 +45,7 @@ import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.hive.common.StatsSetupConst;
 import org.apache.hadoop.hive.conf.HiveConf;
 import org.apache.hadoop.hive.metastore.DefaultHiveMetaHook;
+import org.apache.hadoop.hive.metastore.api.EnvironmentContext;
 import org.apache.hadoop.hive.metastore.api.FieldSchema;
 import org.apache.hadoop.hive.metastore.api.MetaException;
 import org.apache.hadoop.hive.metastore.api.Table;
@@ -171,6 +173,17 @@ public class BigQueryMetaHook extends DefaultHiveMetaHook {
    */
   @Override
   public void preCreateTable(Table table) throws MetaException {
+    // Must run before anything builds a BigQuery client from the table parameters.
+    Map<String, String> serdeParameters =
+        table.getSd() != null && table.getSd().getSerdeInfo() != null
+            ? table.getSd().getSerdeInfo().getParameters()
+            : null;
+    SortedSet<String> deniedKeys =
+        TablePropertiesValidator.findDeniedKeys(table.getParameters(), serdeParameters);
+    if (!deniedKeys.isEmpty()) {
+      throw new MetaException(TablePropertiesValidator.createOrAlterErrorMessage(deniedKeys));
+    }
+
     // Make sure the specified types are supported
     validateHiveTypes(table.getSd().getCols());
 
@@ -324,6 +337,32 @@ public class BigQueryMetaHook extends DefaultHiveMetaHook {
       }
     } catch (IOException e) {
       LOG.warn("Can not update jobDetails for table {}", hmsDbTableName);
+    }
+  }
+
+  /**
+   * Rejects ALTER TABLE ... SET TBLPROPERTIES with credential, impersonation, or connector-internal
+   * keys.
+   */
+  @Override
+  public void preAlterTable(Table table, EnvironmentContext context) throws MetaException {
+    // Keep Hive's default rule that only ADDPROPS and DROPPROPS are allowed on non-native tables.
+    super.preAlterTable(table, context);
+    String alterOpType =
+        context == null || context.getProperties() == null
+            ? null
+            : context.getProperties().get(ALTER_TABLE_OPERATION_TYPE);
+    if ("DROPPROPS".equals(alterOpType)) {
+      // UNSET TBLPROPERTIES only removes keys. Allow it even if other denied keys remain, so that
+      // owners of existing tables can remove them one at a time.
+      return;
+    }
+    // Only table parameters are checked: the operations allowed above can't change SerDe
+    // parameters, and checking them would stop a table with denied SerDe parameters from being
+    // marked EXTERNAL before it is dropped and recreated.
+    SortedSet<String> deniedKeys = TablePropertiesValidator.findDeniedKeys(table.getParameters());
+    if (!deniedKeys.isEmpty()) {
+      throw new MetaException(TablePropertiesValidator.createOrAlterErrorMessage(deniedKeys));
     }
   }
 

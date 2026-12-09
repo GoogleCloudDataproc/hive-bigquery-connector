@@ -642,6 +642,38 @@ There are multiple options to override the default behavior and to provide custo
   with the `bq.access.token` configuration property. You can generate an access token by running
   `gcloud auth application-default print-access-token`.
 
+### Security
+
+Set credential and impersonation properties only in the cluster configuration (for example,
+`hive-site.xml` or Dataproc cluster properties). The connector rejects tables whose `TBLPROPERTIES`
+or `SERDEPROPERTIES` contain any of the following, because anyone who can create or alter a table
+could otherwise choose the credentials used by everyone who queries it. Keys are matched ignoring
+case and leading or trailing whitespace:
+
+* Keys that start with `bq.credentials.`, `bq.access.token`, `bq.impersonation.`,
+  `google.cloud.auth.`, `fs.gs.auth.`, `mapreduce.lib.hcat`, or `hive.bq.connector.`
+* The connector's internal keys `bq.output.tables`, `bq.create.tables`,
+  `...this.is.an.output.job...`, `bq.connector.query.id`, and `hcat.output.schema`
+
+`CREATE TABLE` and `ALTER TABLE ... SET TBLPROPERTIES` fail if they set any of these keys. Reads and
+writes of an existing table that has them fail with an error that lists the keys. To fix such a
+table, remove the keys with `ALTER TABLE ... UNSET TBLPROPERTIES (...)`. `SERDEPROPERTIES` can't be
+unset, so drop and recreate the table instead. For a managed table, first run
+`ALTER TABLE ... SET TBLPROPERTIES ('EXTERNAL'='TRUE')` so that dropping it doesn't delete the
+BigQuery table.
+
+To keep end users from changing these properties with `SET` statements, we also recommend that you:
+
+* Enable SQL standard based authorization or Apache Ranger in HiveServer2, so that users can only
+  `SET` properties that match `hive.security.authorization.sqlstd.confwhitelist`.
+* Add the credential and impersonation properties to `hive.conf.restricted.list`. Hive 3.x matches
+  this list by prefix. Hive 1.x and 2.x match whole names only, so per-user and per-group
+  impersonation properties can't be covered there.
+* Add `bq.credentials.key` and `bq.access.token` to `hive.conf.hidden.list`, so that their values
+  aren't shown.
+* Set a JVM-wide deserialization filter with `-Djdk.serialFilter` as defense in depth for HCatalog
+  jobs, which deserialize Java objects from the job configuration.
+
 ## Known issues and limitations
 
 * The `UPDATE`, `MERGE`, and `DELETE`, and `ALTER TABLE` statements are currently not supported.

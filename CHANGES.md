@@ -5,6 +5,12 @@
 * Escape string and binary literals in pushed-down BigQuery predicates (backport of PR #133).
 * Upgrade bundled dependencies, shading verification, and Maven Central publishing URL to remediate CVEs.
 * Support Dataproc 2.2 (GCS connector 3.x).
+* Security fix: the connector no longer reads credential, impersonation, or internal options from
+  table or SerDe properties. `CREATE TABLE` and `ALTER TABLE ... SET TBLPROPERTIES` reject them, and
+  reads and writes of existing tables that have them fail until the properties are removed: with
+  `ALTER TABLE ... UNSET TBLPROPERTIES` for table properties, or by dropping and recreating the table
+  for `SERDEPROPERTIES`. Set these options in the cluster configuration instead. See the "Security"
+  section of the README for the full list of keys.
 
 ## 2.0.3 - 2023-06-22
 
