@@ -4,6 +4,7 @@
 
 * Escape string and binary literals in pushed-down BigQuery predicates (backport of PR #133).
 * Upgrade bundled dependencies, shading verification, and Maven Central publishing URL to remediate CVEs.
+* Support Dataproc 2.2 (GCS connector 3.x).
 
 ## 2.0.3 - 2023-06-22
 

@@ -18,16 +18,16 @@ package com.google.cloud.hive.bigquery.connector.acceptance;
 import org.junit.AfterClass;
 import org.junit.BeforeClass;
 
-public class DataprocImage20AcceptanceTest extends DataprocAcceptanceTestBase {
+public class DataprocImage22AcceptanceTest extends DataprocAcceptanceTestBase {
 
   private static AcceptanceTestContext context;
 
   @BeforeClass
   public static void setup() throws Exception {
-    context = DataprocAcceptanceTestBase.setup("2.0-debian10");
+    context = DataprocAcceptanceTestBase.setup("2.2-debian12");
   }
 
-  public DataprocImage20AcceptanceTest() {
+  public DataprocImage22AcceptanceTest() {
     super(context);
   }
 
