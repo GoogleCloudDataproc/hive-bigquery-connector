@@ -31,13 +31,16 @@
                     <artifact>*:*</artifact>
                     <excludes>
                       <exclude>module-info.class</exclude>
+                      <exclude>META-INF/*.MF</exclude>
                       <exclude>META-INF/*.SF</exclude>
                       <exclude>META-INF/*.DSA</exclude>
                       <exclude>META-INF/*.RSA</exclude>
-                      <exclude>META-INF/MANIFEST.MF</exclude>
                       <exclude>META-INF/DEPENDENCIES</exclude>
                       <exclude>META-INF/LICENSE</exclude>
                       <exclude>META-INF/NOTICE</exclude>
+                      <exclude>META-INF/maven/**</exclude>
+                      <exclude>META-INF/versions/**</exclude>
+                      <exclude>**/*.proto</exclude>
                     </excludes>
                   </filter>
                 </filters>
@@ -60,6 +63,7 @@
                     <pattern>com</pattern>
                     <shadedPattern>com.google.cloud.hive.bigquery.repackaged.com</shadedPattern>
                     <includes>
+                      <include>com.ctc.wstx.**</include>
                       <include>com.fasterxml.**</include>
                     </includes>
                   </relocation>
@@ -87,6 +91,7 @@
                       <include>io.grpc.**</include>
                       <include>io.netty.**</include>
                       <include>io.opencensus.**</include>
+                      <include>io.opentelemetry.**</include>
                       <include>io.perfmark.**</include>
                     </includes>
                   </relocation>
@@ -98,8 +103,11 @@
                       <include>org.apache.arrow.**</include>
                       <include>org.apache.commons.codec.**</include>
                       <include>org.apache.http.**</include>
-                      <include>org.codehaus.**</include>
+                      <include>org.codehaus.mojo.**</include>
+                      <include>org.codehaus.stax2.**</include>
+                      <include>org.eclipse.collections.**</include>
                       <include>org.json.**</include>
+                      <include>org.jspecify.**</include>
                       <include>org.checkerframework.**</include>
                       <include>org.threeten.**</include>
                     </includes>
@@ -123,6 +131,26 @@
                     implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer"/>
                 </transformers>
                 <shadedArtifactAttached>false</shadedArtifactAttached>
+              </configuration>
+            </execution>
+          </executions>
+        </plugin>
+        <plugin>
+          <groupId>org.codehaus.mojo</groupId>
+          <artifactId>exec-maven-plugin</artifactId>
+          <version>${exec-maven-plugin.version}</version>
+          <executions>
+            <execution>
+              <id>verify-shading</id>
+              <phase>verify</phase>
+              <goals>
+                <goal>exec</goal>
+              </goals>
+              <configuration>
+                <executable>${project.basedir}/../scripts/verify-shading.sh</executable>
+                <arguments>
+                  <argument>${project.build.directory}/${project.build.finalName}.jar</argument>
+                </arguments>
               </configuration>
             </execution>
           </executions>

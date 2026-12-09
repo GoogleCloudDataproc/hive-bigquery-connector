@@ -23,6 +23,7 @@ import com.google.cloud.bigquery.connector.common.BigQueryClientModule;
 import com.google.cloud.bigquery.connector.common.BigQueryConnectorException.InvalidSchemaException;
 import com.google.cloud.bigquery.connector.common.BigQueryCredentialsSupplier;
 import com.google.cloud.bigquery.connector.common.BigQueryUtil;
+import com.google.cloud.bigquery.connector.common.ComparisonResult;
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConfig;
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConnectorModule;
 import com.google.cloud.hive.bigquery.connector.input.BigQueryInputFormat;
@@ -40,6 +41,7 @@ import com.google.inject.Injector;
 import java.io.IOException;
 import java.util.Collections;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Properties;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.hive.conf.HiveConf;
@@ -273,14 +275,17 @@ public abstract class BigQueryStorageHandlerBase
       // Check that the destination table's schema matches that of the insert query
       TableInfo destinationTable = bqClient.getTable(jobDetails.getTableId());
       Schema destinationTableSchema = destinationTable.getDefinition().getSchema();
-      Preconditions.checkArgument(
+      ComparisonResult comparisonResult =
           BigQueryUtil.schemaWritable(
               jobDetails.getBigquerySchema(),
               destinationTableSchema,
               false, /* regardFieldOrder */
-              opts.getEnableModeCheckForSchemaFields()),
+              opts.getEnableModeCheckForSchemaFields());
+      Preconditions.checkArgument(
+          comparisonResult.valuesAreEqual(),
           new InvalidSchemaException(
-              "Destination table's schema is not compatible with query's schema"));
+              "Destination table's schema is not compatible with query's schema: "
+                  + comparisonResult.makeMessage()));
       jobDetails.setDeleteTableOnAbort(false);
     } else {
       jobDetails.setDeleteTableOnAbort(true);
@@ -288,7 +293,7 @@ public abstract class BigQueryStorageHandlerBase
           .createTable(
               jobDetails.getTableId(),
               jobDetails.getBigquerySchema(),
-              CreateTableOptions.of(opts.getKmsKeyName(), Collections.emptyMap()))
+              CreateTableOptions.of(opts.getKmsKeyName(), Collections.emptyMap(), Optional.empty()))
           .getTableId();
     }
   }

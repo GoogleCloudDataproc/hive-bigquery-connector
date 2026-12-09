@@ -136,19 +136,6 @@
     </dependency>
 
     <dependency>
-      <groupId>org.apache.hive.hcatalog</groupId>
-      <artifactId>hive-hcatalog-pig-adapter</artifactId>
-      <version>${hive.version}</version>
-      <scope>provided</scope>
-      <exclusions>
-        <exclusion>
-          <artifactId>hive-exec</artifactId>
-          <groupId>org.apache.hive</groupId>
-        </exclusion>
-      </exclusions>
-    </dependency>
-
-    <dependency>
       <artifactId>tez-dag</artifactId>
       <groupId>org.apache.tez</groupId>
       <version>${tez.version}</version>
@@ -247,6 +234,15 @@
       <plugin>
         <groupId>org.codehaus.mojo</groupId>
         <artifactId>flatten-maven-plugin</artifactId>
+      </plugin>
+      <plugin>
+        <groupId>org.sonatype.plugins</groupId>
+        <artifactId>nexus-staging-maven-plugin</artifactId>
+        <version>${nexus-staging-maven-plugin.version}</version>
+        <configuration>
+          <!-- Internal unshaded library; users consume shaded hive-{1,2,3}-bigquery-connector JARs -->
+          <skipStaging>true</skipStaging>
+        </configuration>
       </plugin>
     </plugins>
   </build>
