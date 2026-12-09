@@ -25,6 +25,7 @@ import com.google.cloud.bigquery.JobInfo.CreateDisposition;
 import com.google.cloud.bigquery.JobInfo.SchemaUpdateOption;
 import com.google.cloud.bigquery.QueryJobConfiguration;
 import com.google.cloud.bigquery.QueryJobConfiguration.Priority;
+import com.google.cloud.bigquery.RangePartitioning.Range;
 import com.google.cloud.bigquery.TableId;
 import com.google.cloud.bigquery.TimePartitioning;
 import com.google.cloud.bigquery.connector.common.*;
@@ -372,6 +373,11 @@ public class HiveBigQueryConfig
   }
 
   @Override
+  public java.util.Optional<Range> getPartitionRange() {
+    return java.util.Optional.empty();
+  }
+
+  @Override
   public TimePartitioning.Type getPartitionTypeOrDefault() {
     return partitionType.or(TimePartitioning.Type.DAY);
   }
@@ -551,6 +557,26 @@ public class HiveBigQueryConfig
   @Override
   public Priority getQueryJobPriority() {
     return queryJobPriority;
+  }
+
+  @Override
+  public long getBigQueryJobTimeoutInMinutes() {
+    return 6 * 60; // 6 hrs
+  }
+
+  @Override
+  public java.util.Optional<ImmutableList<String>> getCredentialsScopes() {
+    return java.util.Optional.empty();
+  }
+
+  @Override
+  public java.util.Optional<String> getCatalogProjectId() {
+    return java.util.Optional.empty();
+  }
+
+  @Override
+  public java.util.Optional<String> getCatalogLocation() {
+    return java.util.Optional.empty();
   }
 
   @Override

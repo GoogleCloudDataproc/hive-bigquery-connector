@@ -29,4 +29,9 @@ public class HiveBigQueryConnectorUserAgentProvider implements UserAgentProvider
   public String getUserAgent() {
     return "Hive-Query-" + hiveQueryID;
   }
+
+  @Override
+  public String getConnectorInfo() {
+    return "{}";
+  }
 }

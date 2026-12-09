@@ -141,9 +141,9 @@
       <classifier>shaded</classifier>
       <scope>provided</scope>
       <exclusions>
-        <!-- Exclude all GRPC dependencies to avoid some packaging issues -->
+        <!-- Already a shaded fat JAR; exclude all unshaded transitives to avoid version hijacking and POM CVE noise -->
         <exclusion>
-          <groupId>io.grpc</groupId>
+          <groupId>*</groupId>
           <artifactId>*</artifactId>
         </exclusion>
       </exclusions>
@@ -176,7 +176,7 @@
     <dependency>
       <groupId>org.junit.platform</groupId>
       <artifactId>junit-platform-launcher</artifactId>
-      <version>1.9.2</version>
+      <version>${junit-platform-launcher.version}</version>
       <scope>test</scope>
     </dependency>
 
@@ -307,24 +307,18 @@
             </systemProperty>
           </systemProperties>
         </configuration>
-      </plugin>
-
-      <plugin>
-        <groupId>org.apache.maven.plugins</groupId>
-        <artifactId>maven-assembly-plugin</artifactId>
-        <version>${maven-assembly-plugin.version}</version>
         <executions>
           <execution>
-            <phase>package</phase>
+            <id>verify-shading</id>
+            <phase>verify</phase>
             <goals>
-              <goal>single</goal>
+              <goal>exec</goal>
             </goals>
             <configuration>
-              <descriptorRefs>
-                <descriptorRef>jar-with-dependencies</descriptorRef>
-              </descriptorRefs>
-              <appendAssemblyId>false</appendAssemblyId>
-              <finalName>${project.artifactId}-${project.version}</finalName>
+              <executable>${project.basedir}/../scripts/verify-shading.sh</executable>
+              <arguments>
+                <argument>${project.build.directory}/${project.build.finalName}.jar</argument>
+              </arguments>
             </configuration>
           </execution>
         </executions>
@@ -346,13 +340,16 @@
                   <artifact>*:*</artifact>
                   <excludes>
                     <exclude>module-info.class</exclude>
+                    <exclude>META-INF/*.MF</exclude>
                     <exclude>META-INF/*.SF</exclude>
                     <exclude>META-INF/*.DSA</exclude>
                     <exclude>META-INF/*.RSA</exclude>
-                    <exclude>META-INF/MANIFEST.MF</exclude>
                     <exclude>META-INF/DEPENDENCIES</exclude>
                     <exclude>META-INF/LICENSE</exclude>
                     <exclude>META-INF/NOTICE</exclude>
+                    <exclude>META-INF/maven/**</exclude>
+                    <exclude>META-INF/versions/**</exclude>
+                    <exclude>**/*.proto</exclude>
                   </excludes>
                 </filter>
               </filters>
@@ -375,6 +372,7 @@
                   <pattern>com</pattern>
                   <shadedPattern>com.google.cloud.hive.bigquery.repackaged.com</shadedPattern>
                   <includes>
+                    <include>com.ctc.wstx.**</include>
                     <include>com.fasterxml.**</include>
                   </includes>
                 </relocation>
@@ -402,6 +400,7 @@
                     <include>io.grpc.**</include>
                     <include>io.netty.**</include>
                     <include>io.opencensus.**</include>
+                    <include>io.opentelemetry.**</include>
                     <include>io.perfmark.**</include>
                   </includes>
                 </relocation>
@@ -413,8 +412,11 @@
                     <include>org.apache.arrow.**</include>
                     <include>org.apache.commons.codec.**</include>
                     <include>org.apache.http.**</include>
-                    <include>org.codehaus.**</include>
+                    <include>org.codehaus.mojo.**</include>
+                    <include>org.codehaus.stax2.**</include>
+                    <include>org.eclipse.collections.**</include>
                     <include>org.json.**</include>
+                    <include>org.jspecify.**</include>
                     <include>org.checkerframework.**</include>
                     <include>org.threeten.**</include>
                   </includes>
@@ -439,32 +441,6 @@
               </transformers>
               <shadedArtifactAttached>false</shadedArtifactAttached>
             </configuration>
-          </execution>
-        </executions>
-      </plugin>
-      <plugin>
-        <groupId>org.codehaus.mojo</groupId>
-        <artifactId>flatten-maven-plugin</artifactId>
-        <version>1.4.1</version>
-        <configuration>
-          <updatePomFile>true</updatePomFile>
-          <flattenMode>resolveCiFriendliesOnly</flattenMode>
-        </configuration>
-        <executions>
-          <execution>
-            <id>flatten</id>
-            <!-- we need it to run after the `package` phase, when the shade plugin runs -->
-            <phase>verify</phase>
-            <goals>
-              <goal>flatten</goal>
-            </goals>
-          </execution>
-          <execution>
-            <id>flatten.clean</id>
-            <phase>clean</phase>
-            <goals>
-              <goal>clean</goal>
-            </goals>
           </execution>
         </executions>
       </plugin>

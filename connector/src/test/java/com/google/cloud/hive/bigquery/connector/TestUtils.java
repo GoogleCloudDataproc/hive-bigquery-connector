@@ -263,6 +263,10 @@ public class TestUtils {
     return StorageOptions.newBuilder().setCredentials(getCredentials()).build().getService();
   }
 
+  public static boolean bucketExists(String bucketName) {
+    return getStorageClient().get(bucketName) != null;
+  }
+
   public static void createBucket(String bucketName) {
     getStorageClient().create(BucketInfo.newBuilder(bucketName).setLocation(LOCATION).build());
   }

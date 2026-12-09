@@ -69,13 +69,16 @@
                   <artifact>*:*</artifact>
                   <excludes>
                     <exclude>module-info.class</exclude>
+                    <exclude>META-INF/*.MF</exclude>
                     <exclude>META-INF/*.SF</exclude>
                     <exclude>META-INF/*.DSA</exclude>
                     <exclude>META-INF/*.RSA</exclude>
-                    <exclude>META-INF/MANIFEST.MF</exclude>
                     <exclude>META-INF/DEPENDENCIES</exclude>
                     <exclude>META-INF/LICENSE</exclude>
                     <exclude>META-INF/NOTICE</exclude>
+                    <exclude>META-INF/maven/**</exclude>
+                    <exclude>META-INF/versions/**</exclude>
+                    <exclude>**/*.proto</exclude>
                   </excludes>
                 </filter>
               </filters>
@@ -94,6 +97,7 @@
                     <include>io.netty.**</include>
                     <include>io.grpc.**</include>
                     <include>io.opencensus.**</include>
+                    <include>io.opentelemetry.**</include>
                   </includes>
                 </relocation>
               </relocations>
