@@ -1,0 +1,50 @@
+/*
+ * Copyright 2026 Google Inc. All Rights Reserved.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *       http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.hive.hcatalog.mapreduce;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Map;
+import java.util.Properties;
+import org.apache.hadoop.hive.metastore.api.Table;
+
+/**
+ * Builds HCatalog job info objects the same way HCatalog does, for tests. It lives in HCatalog's
+ * package because the methods it needs are package-private.
+ */
+public class HCatalogJobInfoTestFactory {
+
+  public static InputJobInfo createInputJobInfo(Table table, Properties properties)
+      throws IOException {
+    InputJobInfo inputJobInfo =
+        InputJobInfo.create(table.getDbName(), table.getTableName(), null, properties);
+    inputJobInfo.setTableInfo(HCatTableInfo.valueOf(table));
+    // Hive 1 and 2 fail to deserialize an InputJobInfo whose partitions are null. HCatalog always
+    // sets them, to an empty list for an unpartitioned table.
+    inputJobInfo.setPartitions(new ArrayList<>());
+    return inputJobInfo;
+  }
+
+  public static OutputJobInfo createOutputJobInfo(Table table, Map<String, String> partitionValues)
+      throws IOException {
+    OutputJobInfo outputJobInfo =
+        OutputJobInfo.create(table.getDbName(), table.getTableName(), partitionValues);
+    HCatTableInfo tableInfo = HCatTableInfo.valueOf(table);
+    outputJobInfo.setTableInfo(tableInfo);
+    outputJobInfo.setOutputSchema(tableInfo.getDataColumns());
+    return outputJobInfo;
+  }
+}

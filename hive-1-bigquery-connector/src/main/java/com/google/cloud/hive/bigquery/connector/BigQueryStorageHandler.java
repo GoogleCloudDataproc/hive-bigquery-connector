@@ -32,6 +32,11 @@ public class BigQueryStorageHandler extends BigQueryStorageHandlerBase {
   }
 
   @Override
+  protected String getDeniedTablePropertiesRemediationNote() {
+    return NO_ALTER_TABLE_REMEDIATION_NOTE;
+  }
+
+  @Override
   public void configureOutputJobProperties(TableDesc tableDesc, Map<String, String> jobProperties) {
     super.configureOutputJobProperties(tableDesc, jobProperties);
 

@@ -16,7 +16,9 @@
 package com.google.cloud.hive.bigquery.connector.utils.hcatalog;
 
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConfig;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.ObjectInputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -46,31 +48,48 @@ public class HCatalogUtils {
 
   /** Deserializes the HCatalog job information object from the Hadoop conf. */
   public static InputJobInfo getHCatalogInputJobInfo(Configuration conf) {
-    InputJobInfo inputJobInfo;
-    try {
-      inputJobInfo = (InputJobInfo) HCatUtil.deserialize(conf.get(HCatConstants.HCAT_KEY_JOB_INFO));
-    } catch (IOException e) {
-      throw new RuntimeException(
-          String.format(
-              "Failed to deserialize HCatalog input job info configuration property (%s)",
-              HCatConstants.HCAT_KEY_JOB_INFO));
-    }
-    return inputJobInfo;
+    return deserializeJobInfo(
+        conf, HCatConstants.HCAT_KEY_JOB_INFO, InputJobInfo.class, "HCatalog input job info");
   }
 
   /** Deserializes the HCatalog output job information object from the Hadoop conf. */
   public static OutputJobInfo getHCatalogOutputJobInfo(Configuration conf) {
-    OutputJobInfo outputJobInfo;
-    try {
-      outputJobInfo =
-          (OutputJobInfo) HCatUtil.deserialize(conf.get(HCatConstants.HCAT_KEY_OUTPUT_INFO));
-    } catch (IOException e) {
+    return deserializeJobInfo(
+        conf, HCatConstants.HCAT_KEY_OUTPUT_INFO, OutputJobInfo.class, "HCatalog output job info");
+  }
+
+  /**
+   * Same as {@code HCatUtil.deserialize()}, but only lets the classes that make up HCatalog job
+   * info objects be deserialized. See {@link HCatalogObjectInputStream}.
+   */
+  private static <T> T deserializeJobInfo(
+      Configuration conf, String key, Class<T> expectedClass, String description) {
+    String value = conf.get(key);
+    if (value == null || value.isEmpty()) {
+      return null;
+    }
+    Object object;
+    try (ObjectInputStream in =
+        new HCatalogObjectInputStream(new ByteArrayInputStream(HCatUtil.decodeBytes(value)))) {
+      object = in.readObject();
+    } catch (IOException | ClassNotFoundException e) {
+      // Don't include the property value in the message
       throw new RuntimeException(
           String.format(
-              "Failed to deserialize HCatalog output job info configuration property (%s)",
-              HCatConstants.HCAT_KEY_OUTPUT_INFO));
+              "Failed to deserialize %s configuration property (%s): %s",
+              description, key, e.getMessage()),
+          e);
     }
-    return outputJobInfo;
+    if (!expectedClass.isInstance(object)) {
+      throw new RuntimeException(
+          String.format(
+              "Failed to deserialize %s configuration property (%s): expected %s but got %s",
+              description,
+              key,
+              expectedClass.getName(),
+              object == null ? "null" : object.getClass().getName()));
+    }
+    return expectedClass.cast(object);
   }
 
   /**

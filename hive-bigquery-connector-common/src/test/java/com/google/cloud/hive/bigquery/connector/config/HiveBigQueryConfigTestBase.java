@@ -242,4 +242,35 @@ public abstract class HiveBigQueryConfigTestBase {
     assertThat(opts.getPartitionRequireFilter()).isEqualTo(Optional.of(false));
     assertThat(opts.getClusteredFields()).isEqualTo(Optional.of(Arrays.asList("d", "e")));
   }
+
+  /** Credential and impersonation options must only come from the cluster configuration. */
+  @Test
+  public void testDeniedTablePropertiesAreIgnored() {
+    Configuration conf = new Configuration();
+    conf.set("hive.query.id", "abcd");
+    conf.set("bq.impersonation.service.account.for.user.bob", "sa1@example.com");
+    Properties props = new Properties();
+    props.put("bq.table", "myproject.mydataset.mytable");
+    props.put("bq.impersonation.service.account", "sa@example.com");
+    props.put("bq.impersonation.service.account.for.user.bob", "sa2@example.com");
+    props.put("bq.impersonation.service.account.for.group.admins", "sa3@example.com");
+    props.put("bq.credentials.key", "KEYKEYKEY");
+    props.put("bq.credentials.file", "aaaa.json");
+    props.put("google.cloud.auth.service.account.json.keyfile", "bbbb.json");
+    props.put("bq.access.token", "abcxyz");
+    props.put("bq.access.token.provider.fqcn", "YYYY");
+    props.put("bq.access.token.provider.config", "XXXX");
+
+    HiveBigQueryConfig opts = HiveBigQueryConfig.from(conf, props);
+    assertThat(opts.getTableId()).isEqualTo(TableId.of("myproject", "mydataset", "mytable"));
+    assertThat(opts.getImpersonationServiceAccount()).isEmpty();
+    assertThat(opts.getImpersonationServiceAccountsForUsers())
+        .isEqualTo(Optional.of(ImmutableMap.of("bob", "sa1@example.com")));
+    assertThat(opts.getImpersonationServiceAccountsForGroups().get()).isEmpty();
+    assertThat(opts.getCredentialsKey()).isEmpty();
+    assertThat(opts.getCredentialsFile()).isEmpty();
+    assertThat(opts.getAccessToken()).isEmpty();
+    assertThat(opts.getAccessTokenProviderFQCN()).isEmpty();
+    assertThat(opts.getAccessTokenProviderConfig()).isEmpty();
+  }
 }

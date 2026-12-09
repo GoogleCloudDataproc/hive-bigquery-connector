@@ -26,6 +26,7 @@ import com.google.cloud.bigquery.connector.common.BigQueryUtil;
 import com.google.cloud.bigquery.connector.common.ComparisonResult;
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConfig;
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConnectorModule;
+import com.google.cloud.hive.bigquery.connector.config.TablePropertiesValidator;
 import com.google.cloud.hive.bigquery.connector.input.BigQueryInputFormat;
 import com.google.cloud.hive.bigquery.connector.output.BigQueryOutputCommitter;
 import com.google.cloud.hive.bigquery.connector.output.BigQueryOutputFormat;
@@ -43,6 +44,7 @@ import java.util.Collections;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
+import java.util.SortedSet;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.hive.conf.HiveConf;
 import org.apache.hadoop.hive.conf.HiveConf.ConfVars;
@@ -204,8 +206,39 @@ public abstract class BigQueryStorageHandlerBase
     }
   }
 
+  /**
+   * Appended to the error for tables with denied properties, on Hive versions that don't allow
+   * ALTER TABLE on non-native tables at all (Hive 1.x and 2.x reject even UNSET TBLPROPERTIES).
+   */
+  protected static final String NO_ALTER_TABLE_REMEDIATION_NOTE =
+      " This version of Hive doesn't allow ALTER TABLE on BigQuery tables, so instead remove the"
+          + " properties directly in the Hive metastore, or drop and recreate the table (dropping a"
+          + " managed table also deletes its BigQuery table).";
+
+  /** Returns a note appended to the error for tables with denied properties. */
+  protected String getDeniedTablePropertiesRemediationNote() {
+    return "";
+  }
+
+  /**
+   * Fails the query if the table has properties that must only come from the cluster configuration.
+   * Hive calls the configure*JobProperties methods at compile time on HiveServer2, before it copies
+   * the table properties into the job configuration, so this blocks those properties on every read
+   * and write path. On executors, a table property can't be told apart from a cluster setting.
+   */
+  protected void assertNoDeniedTableProperties(TableDesc tableDesc) {
+    SortedSet<String> deniedKeys =
+        TablePropertiesValidator.findDeniedKeys(tableDesc.getProperties());
+    if (!deniedKeys.isEmpty()) {
+      throw new IllegalArgumentException(
+          TablePropertiesValidator.readWriteErrorMessage(tableDesc.getTableName(), deniedKeys)
+              + getDeniedTablePropertiesRemediationNote());
+    }
+  }
+
   @Override
   public void configureOutputJobProperties(TableDesc tableDesc, Map<String, String> jobProperties) {
+    assertNoDeniedTableProperties(tableDesc);
     Properties tableProperties = tableDesc.getProperties();
 
     // Special treatment for HCatalog
@@ -300,6 +333,7 @@ public abstract class BigQueryStorageHandlerBase
 
   @Override
   public void configureInputJobProperties(TableDesc tableDesc, Map<String, String> jobProperties) {
+    assertNoDeniedTableProperties(tableDesc);
     // Special case for HCatalog
     if (tableDesc.getJobProperties() != null
         && tableDesc.getJobProperties().containsKey(HCatConstants.HCAT_KEY_JOB_INFO)) {

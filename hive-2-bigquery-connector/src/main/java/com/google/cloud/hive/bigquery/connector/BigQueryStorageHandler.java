@@ -23,4 +23,9 @@ public class BigQueryStorageHandler extends BigQueryStorageHandlerBase {
   public HiveMetaHook getMetaHook() {
     return new Hive2BigQueryMetaHook(conf);
   }
+
+  @Override
+  protected String getDeniedTablePropertiesRemediationNote() {
+    return NO_ALTER_TABLE_REMEDIATION_NOTE;
+  }
 }
