@@ -23,6 +23,8 @@ steps:
     - 'CODECOV_TOKEN=${_CODECOV_TOKEN}'
 
 # 3. Run unit tests for Hive 1
+# The test steps run one after another: they share /workspace (target/ dirs, report files, and
+# the local Maven repo), and running them in parallel corrupts each other's files.
 - name: 'gcr.io/$PROJECT_ID/dataproc-hive-bigquery-connector-presubmit'
   id: 'unit-tests-hive1'
   waitFor: ['build']
@@ -34,7 +36,7 @@ steps:
 # 4. Run unit tests for Hive 2
 - name: 'gcr.io/$PROJECT_ID/dataproc-hive-bigquery-connector-presubmit'
   id: 'unit-tests-hive2'
-  waitFor: ['build']
+  waitFor: ['unit-tests-hive1']
   entrypoint: 'bash'
   args: ['/workspace/cloudbuild/presubmit.sh', 'unittest_hive2']
   env:
@@ -43,7 +45,7 @@ steps:
 # 5. Run unit tests for Hive 3
 - name: 'gcr.io/$PROJECT_ID/dataproc-hive-bigquery-connector-presubmit'
   id: 'unit-tests-hive3'
-  waitFor: ['build']
+  waitFor: ['unit-tests-hive2']
   entrypoint: 'bash'
   args: ['/workspace/cloudbuild/presubmit.sh', 'unittest_hive3']
   env:
@@ -52,7 +54,7 @@ steps:
 # 6. Run integration tests for Hive 1
 - name: 'gcr.io/$PROJECT_ID/dataproc-hive-bigquery-connector-presubmit'
   id: 'integration-tests-hive1'
-  waitFor: ['unit-tests-hive1']
+  waitFor: ['unit-tests-hive3']
   entrypoint: 'bash'
   args: ['/workspace/cloudbuild/presubmit.sh', 'integrationtest_hive1']
   env:
@@ -62,7 +64,7 @@ steps:
 # 7. Run integration tests for Hive 2
 - name: 'gcr.io/$PROJECT_ID/dataproc-hive-bigquery-connector-presubmit'
   id: 'integration-tests-hive2'
-  waitFor: ['unit-tests-hive2']
+  waitFor: ['integration-tests-hive1']
   entrypoint: 'bash'
   args: ['/workspace/cloudbuild/presubmit.sh', 'integrationtest_hive2']
   env:
@@ -72,15 +74,15 @@ steps:
 # 8. Run integration tests for Hive 3
 - name: 'gcr.io/$PROJECT_ID/dataproc-hive-bigquery-connector-presubmit'
   id: 'integration-tests-hive3'
-  waitFor: ['unit-tests-hive3']
+  waitFor: ['integration-tests-hive2']
   entrypoint: 'bash'
   args: ['/workspace/cloudbuild/presubmit.sh', 'integrationtest_hive3']
   env:
     - 'CODECOV_TOKEN=${_CODECOV_TOKEN}'
     - 'BIGQUERY_KMS_KEY_NAME=${_BIGQUERY_KMS_KEY_NAME}'
 
-# Tests should take under 120 mins
-timeout: 7200s
+# Tests should take under 180 mins
+timeout: 10800s
 
 options:
   machineType: 'N1_HIGHCPU_32'
