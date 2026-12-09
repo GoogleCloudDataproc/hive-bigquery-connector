@@ -19,6 +19,7 @@ import static com.google.cloud.hive.bigquery.connector.TestUtils.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.google.cloud.bigquery.*;
+import com.google.cloud.hive.bigquery.connector.TestLogAppender;
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConfig;
 import com.google.cloud.storage.StorageException;
 import com.klarna.hiverunner.HiveRunnerExtension;
@@ -37,6 +38,8 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.text.StrSubstitutor;
 import org.apache.hadoop.hive.conf.HiveConf;
 import org.apache.hadoop.hive.metastore.conf.MetastoreConf;
+import org.apache.log4j.Level;
+import org.apache.log4j.Logger;
 import org.apache.tez.mapreduce.hadoop.MRJobConfig;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -66,6 +69,9 @@ public class IntegrationTestsBase {
       files = {},
       autoStart = false)
   protected HiveShell hive;
+
+  protected TestLogAppender testLogAppender = new TestLogAppender();
+  private Level originalLogLevel;
 
   @BeforeAll
   public static void setUpAll() {
@@ -123,10 +129,36 @@ public class IntegrationTestsBase {
 
   @AfterEach
   public void tearDownEach(TestInfo testInfo) {
+    Logger rootLogger = Logger.getRootLogger();
+    rootLogger.removeAppender(testLogAppender);
+    if (originalLogLevel != null) {
+      rootLogger.setLevel(originalLogLevel);
+      originalLogLevel = null;
+    }
+    testLogAppender.clear();
     if (tempGcsDir != null && tempGcsDir.startsWith(TEMP_GCS_DIR_PREFIX)) {
       emptyGcsDir(testBucketName, tempGcsDir);
       tempGcsDir = null;
     }
+  }
+
+  public void initLoggingCapture(Level level) {
+    Logger rootLogger = Logger.getRootLogger();
+    if (originalLogLevel == null) {
+      originalLogLevel = rootLogger.getLevel();
+    }
+    rootLogger.setLevel(level);
+    rootLogger.addAppender(testLogAppender);
+  }
+
+  public void clearLogs() {
+    testLogAppender.clear();
+  }
+
+  public void assertLogsContain(String s) {
+    assertTrue(
+        testLogAppender.getLogs().stream()
+            .anyMatch(event -> event.getRenderedMessage().contains(s)));
   }
 
   @AfterAll

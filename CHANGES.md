@@ -1,5 +1,9 @@
 # Release Notes
 
+## Next
+
+* Escape string and binary literals in pushed-down BigQuery predicates (backport of PR #133).
+
 ## 2.0.3 - 2023-06-22
 
 * GA release.
