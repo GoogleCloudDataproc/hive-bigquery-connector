@@ -26,9 +26,12 @@ import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Properties;
+import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.hive.ql.plan.TableDesc;
 import org.apache.hadoop.io.Text;
 import org.apache.hadoop.mapred.JobConf;
+import org.apache.hive.hcatalog.common.HCatConstants;
+import org.apache.hive.hcatalog.common.HCatUtil;
 import org.junit.jupiter.api.Test;
 
 public class BigQueryStorageHandlerTest extends BigQueryStorageHandlerTestBase {
@@ -130,5 +133,72 @@ public class BigQueryStorageHandlerTest extends BigQueryStorageHandlerTestBase {
   @Test
   public void testUsesJobSecretsIsTrueOnHive3() {
     assertTrue(StorageHandlerCheck.usesJobSecrets());
+  }
+
+  @Test
+  public void testHCatalogWithHiveSiteOverridesPassesSplitAndTaskChecks() throws Exception {
+    // Simulate Hive 3 HCatUtil.getHiveConf(jobConf) recording hive-site.xml overrides (including a
+    // covered credential/GCS setting and a view setting overridden by the table) in
+    // mapreduce.lib.hcatoutput.hive.conf.
+    Properties hiveSiteOverrides = new Properties();
+    hiveSiteOverrides.setProperty("bq.impersonation.service.account", "sa@example.com");
+    hiveSiteOverrides.setProperty("fs.gs.block.size", "134217728");
+    hiveSiteOverrides.setProperty("viewsEnabled", "false");
+
+    JobConf jobConf = new JobConf(false);
+    jobConf.set(HCatConstants.HCAT_KEY_HIVE_CONF, HCatUtil.serialize(hiveSiteOverrides));
+
+    TableDesc tableDesc = tableDesc("viewsEnabled", "true");
+    Map<String, String> hcatJobProps = new HashMap<>();
+    hcatJobProps.put(HCatConstants.HCAT_KEY_JOB_INFO, serializedSampleInputJobInfo());
+    tableDesc.setJobProperties(hcatJobProps);
+
+    Map<String, String> partJobProperties = new HashMap<>();
+    handlerWithJobConf(jobConf).configureInputJobProperties(tableDesc, partJobProperties);
+
+    // Must not mutate jobConf with hive-site overrides (Pig's HCatLoader.setLocation diffs conf
+    // into UDFProperties).
+    assertThat(jobConf.get("bq.impersonation.service.account")).isNull();
+    assertThat(secret(jobConf, CredentialsDigest.SPLIT_DIGEST_KEY)).isNotNull();
+
+    // Simulate HCatBaseInputFormat.getSplits: unpacks getHCatKeyHiveConf(splitConf) then
+    // partJobProperties, and calls checkAndClaimSplitConf.
+    JobConf splitConf = new JobConf(jobConf);
+    splitConf.setCredentials(jobConf.getCredentials());
+    HCatUtil.copyJobPropertiesToJobConf(HCatUtil.getHCatKeyHiveConf(splitConf), splitConf);
+    HCatUtil.copyJobPropertiesToJobConf(partJobProperties, splitConf);
+    StorageHandlerCheck.checkAndClaimSplitConf(splitConf);
+    // Split digest secret is consumed alongside the split claim
+    assertThat(secret(splitConf, CredentialsDigest.SPLIT_DIGEST_KEY)).isNull();
+
+    // Simulate HCatRecordReader.initialize: copies only partJobProperties (not hive-site
+    // overrides), and calls checkReadCredentialsDigest.
+    JobConf taskConf = new JobConf(jobConf);
+    taskConf.setCredentials(jobConf.getCredentials());
+    HCatUtil.copyJobPropertiesToJobConf(partJobProperties, taskConf);
+    StorageHandlerCheck.checkReadCredentialsDigest(taskConf);
+
+    // Tampering with a covered setting on the task conf must still fail.
+    taskConf.set("bq.access.token.provider.fqcn", "com.example.Evil");
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> StorageHandlerCheck.checkReadCredentialsDigest(taskConf));
+  }
+
+  @Test
+  public void testHCatalogWithPlainConfigurationFailsFastOnHive3() throws Exception {
+    BigQueryStorageHandler handler = new BigQueryStorageHandler();
+    handler.setConf(new Configuration(false));
+    TableDesc tableDesc = tableDesc();
+    Map<String, String> hcatJobProps = new HashMap<>();
+    hcatJobProps.put(HCatConstants.HCAT_KEY_JOB_INFO, serializedSampleInputJobInfo());
+    tableDesc.setJobProperties(hcatJobProps);
+
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> handler.configureInputJobProperties(tableDesc, new HashMap<>()));
+    assertThat(e.getMessage()).contains("JobConf");
+    assertThat(e.getMessage()).contains("HCatInputFormat.setInput");
   }
 }

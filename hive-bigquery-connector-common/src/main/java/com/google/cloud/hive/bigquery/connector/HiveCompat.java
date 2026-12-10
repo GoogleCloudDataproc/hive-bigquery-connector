@@ -38,6 +38,7 @@ import org.apache.hadoop.hive.ql.udf.generic.*;
 import org.apache.hadoop.hive.serde2.objectinspector.*;
 import org.apache.hadoop.hive.serde2.objectinspector.primitive.*;
 import org.apache.hadoop.hive.serde2.typeinfo.*;
+import org.apache.hadoop.mapred.JobConf;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -542,5 +543,13 @@ public abstract class HiveCompat {
    */
   public boolean supportsJobSecrets() {
     return false;
+  }
+
+  /**
+   * Returns the {@code hive-site.xml} overrides that HCatalog unpacks into the split job
+   * configuration during {@code HCatBaseInputFormat.getSplits}. Only Hive 3 does this.
+   */
+  public Map<String, String> getHCatalogHiveConfOverrides(JobConf jobConf) {
+    return Collections.emptyMap();
   }
 }

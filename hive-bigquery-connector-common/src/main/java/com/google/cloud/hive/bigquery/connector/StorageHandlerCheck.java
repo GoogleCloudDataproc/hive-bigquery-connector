@@ -128,7 +128,13 @@ public final class StorageHandlerCheck {
         throw new IllegalArgumentException(errorMessage());
       }
       jobConf.getCredentials().removeSecretKey(new Text(CredentialsDigest.SPLIT_CLAIM_KEY));
-      checkReadCredentialsDigest(jobConf);
+      String splitDigest = getSecret(jobConf, CredentialsDigest.SPLIT_DIGEST_KEY);
+      if (splitDigest != null) {
+        jobConf.getCredentials().removeSecretKey(new Text(CredentialsDigest.SPLIT_DIGEST_KEY));
+        CredentialsDigest.verify(jobConf, splitDigest, CredentialsDigest.Scope.READ);
+      } else {
+        checkReadCredentialsDigest(jobConf);
+      }
     } else {
       check(jobConf);
       jobConf.unset(STORAGE_HANDLER_KEY);
@@ -212,11 +218,39 @@ public final class StorageHandlerCheck {
    */
   public static Map<String, String> createReadJobSecrets(
       Configuration compileTimeConf, Properties tableProperties) {
+    return createReadJobSecrets(compileTimeConf, tableProperties, null);
+  }
+
+  /**
+   * Returns the job secrets that the storage handler records for a table being read, overlaying the
+   * table's own covered, non-denied read properties onto {@code compileTimeConf}. When {@code
+   * splitConfOverrides} (such as Hive 3 HCatalog's {@code hive-site.xml} overrides unpacked only
+   * during {@code HCatBaseInputFormat.getSplits}) changes the read digest, also records {@link
+   * CredentialsDigest#SPLIT_DIGEST_KEY} for split computation while keeping {@link
+   * CredentialsDigest#READ_DIGEST_KEY} for task record readers.
+   */
+  public static Map<String, String> createReadJobSecrets(
+      Configuration compileTimeConf,
+      Properties tableProperties,
+      Map<String, String> splitConfOverrides) {
     Map<String, String> secrets = new HashMap<>();
     secrets.put(CredentialsDigest.SPLIT_CLAIM_KEY, "true");
-    secrets.put(
-        CredentialsDigest.READ_DIGEST_KEY,
-        CredentialsDigest.compute(compileTimeConf, tableProperties, CredentialsDigest.Scope.READ));
+    String taskDigest =
+        CredentialsDigest.compute(compileTimeConf, tableProperties, CredentialsDigest.Scope.READ);
+    secrets.put(CredentialsDigest.READ_DIGEST_KEY, taskDigest);
+    if (splitConfOverrides != null && !splitConfOverrides.isEmpty()) {
+      Configuration splitConf = new Configuration(compileTimeConf);
+      for (Map.Entry<String, String> entry : splitConfOverrides.entrySet()) {
+        if (entry.getKey() != null && entry.getValue() != null) {
+          splitConf.set(entry.getKey(), entry.getValue());
+        }
+      }
+      String splitDigest =
+          CredentialsDigest.compute(splitConf, tableProperties, CredentialsDigest.Scope.READ);
+      if (!splitDigest.equals(taskDigest)) {
+        secrets.put(CredentialsDigest.SPLIT_DIGEST_KEY, splitDigest);
+      }
+    }
     return secrets;
   }
 

@@ -272,13 +272,23 @@ public abstract class BigQueryStorageHandlerBase
   private void recordReadJobSecretsForHCatalog(TableDesc tableDesc) {
     if (!StorageHandlerCheck.usesJobSecrets()
         || tableDesc.getJobProperties() == null
-        || !tableDesc.getJobProperties().containsKey(HCatConstants.HCAT_KEY_JOB_INFO)
-        || !(conf instanceof JobConf)) {
+        || !tableDesc.getJobProperties().containsKey(HCatConstants.HCAT_KEY_JOB_INFO)) {
       return;
     }
-    Credentials credentials = ((JobConf) conf).getCredentials();
+    if (!(conf instanceof JobConf)) {
+      throw new IllegalArgumentException(
+          "Reading a BigQuery table through HCatalog on Hive 3 requires a JobConf (for example,"
+              + " pass a MapReduce Job or JobConf to HCatInputFormat.setInput) so the connector"
+              + " can record its read job secrets.");
+    }
+    JobConf jobConf = (JobConf) conf;
+    Map<String, String> hiveConfOverrides =
+        HiveCompat.getInstance().getHCatalogHiveConfOverrides(jobConf);
+    Credentials credentials = jobConf.getCredentials();
     for (Map.Entry<String, String> secret :
-        StorageHandlerCheck.createReadJobSecrets(conf, tableDesc.getProperties()).entrySet()) {
+        StorageHandlerCheck.createReadJobSecrets(
+                jobConf, tableDesc.getProperties(), hiveConfOverrides)
+            .entrySet()) {
       credentials.addSecretKey(
           new Text(secret.getKey()), secret.getValue().getBytes(StandardCharsets.UTF_8));
     }

@@ -61,6 +61,15 @@ public class HCatalogUtils {
   }
 
   /**
+   * Deserializes a Java-serialized {@link Properties} object stored by HCatalog (for example {@code
+   * mapreduce.lib.hcatoutput.hive.conf}) through {@link HCatalogObjectInputStream}.
+   */
+  public static Properties deserializeHCatalogProperties(String serialized, String key) {
+    return deserializeJobInfoValue(
+        serialized, key, Properties.class, "HCatalog configuration properties");
+  }
+
+  /**
    * Same as {@code HCatUtil.deserialize()}, but only lets the classes that make up HCatalog job
    * info objects be deserialized. See {@link HCatalogObjectInputStream}.
    */

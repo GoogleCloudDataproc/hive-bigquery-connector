@@ -331,4 +331,37 @@ public class StorageHandlerCheckJobSecretsTest {
     }
     assertEquals(NullPointerException.class, thrown.getClass(), "Expected NPE on unset bq.table");
   }
+
+  @Test
+  public void testCheckAndClaimSplitConfUsesAndConsumesSplitDigestSecret() {
+    JobConf compileTimeConf = new JobConf(false);
+    java.util.Map<String, String> hiveSiteOverrides = new java.util.HashMap<>();
+    hiveSiteOverrides.put("fs.gs.block.size", "134217728");
+    Map<String, String> secrets =
+        StorageHandlerCheck.createReadJobSecrets(compileTimeConf, null, hiveSiteOverrides);
+    assertEquals(3, secrets.size());
+
+    // Split conf gets the hive-site overrides -> matches SPLIT_DIGEST_KEY and consumes it
+    JobConf splitConf = new JobConf(compileTimeConf);
+    splitConf.set("fs.gs.block.size", "134217728");
+    addJobSecrets(splitConf, secrets);
+    StorageHandlerCheck.checkAndClaimSplitConf(splitConf);
+    assertNull(
+        splitConf.getCredentials().getSecretKey(new Text(CredentialsDigest.SPLIT_CLAIM_KEY)));
+    assertNull(
+        splitConf.getCredentials().getSecretKey(new Text(CredentialsDigest.SPLIT_DIGEST_KEY)));
+
+    // Tampered split conf still fails even with SPLIT_DIGEST_KEY
+    JobConf tamperedSplitConf = new JobConf(compileTimeConf);
+    tamperedSplitConf.set("fs.gs.block.size", "999");
+    addJobSecrets(tamperedSplitConf, secrets);
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> StorageHandlerCheck.checkAndClaimSplitConf(tamperedSplitConf));
+
+    // Task conf has NO hive-site overrides -> matches READ_DIGEST_KEY
+    JobConf taskConf = new JobConf(compileTimeConf);
+    addJobSecrets(taskConf, secrets);
+    StorageHandlerCheck.checkReadCredentialsDigest(taskConf);
+  }
 }

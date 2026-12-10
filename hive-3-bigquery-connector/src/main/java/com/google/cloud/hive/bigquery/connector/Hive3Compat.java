@@ -21,11 +21,15 @@ import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConfig;
 import com.google.cloud.hive.bigquery.connector.input.udfs.*;
 import com.google.cloud.hive.bigquery.connector.utils.DatetimeUtils;
 import com.google.cloud.hive.bigquery.connector.utils.avro.AvroUtils;
+import com.google.cloud.hive.bigquery.connector.utils.hcatalog.HCatalogUtils;
 import com.google.protobuf.DescriptorProtos;
 import java.time.*;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import org.apache.arrow.vector.DateDayVector;
 import org.apache.arrow.vector.TimeStampMicroTZVector;
 import org.apache.arrow.vector.TimeStampMicroVector;
@@ -48,6 +52,9 @@ import org.apache.hadoop.hive.serde2.objectinspector.primitive.TimestampLocalTZO
 import org.apache.hadoop.hive.serde2.objectinspector.primitive.TimestampObjectInspector;
 import org.apache.hadoop.hive.serde2.typeinfo.TimestampLocalTZTypeInfo;
 import org.apache.hadoop.hive.serde2.typeinfo.TypeInfo;
+import org.apache.hadoop.mapred.JobConf;
+import org.apache.hive.hcatalog.common.HCatConstants;
+import org.apache.hive.hcatalog.common.HCatUtil;
 
 public class Hive3Compat extends HiveCompat {
 
@@ -272,5 +279,31 @@ public class Hive3Compat extends HiveCompat {
   @Override
   public boolean supportsJobSecrets() {
     return true;
+  }
+
+  @Override
+  public Map<String, String> getHCatalogHiveConfOverrides(JobConf jobConf) {
+    // Hive 3's HCatBaseInputFormat.getSplits unpacks HCatUtil.getHCatKeyHiveConf(jobConf) into
+    // the split JobConf before PartInfo.getJobProperties() (HCatRecordReader does not). When
+    // mapreduce.lib.hcatoutput.hive.conf is already set (by HCatUtil.getHiveConf), deserialize it
+    // through HCatalogObjectInputStream instead of HCatUtil's unfiltered ObjectInputStream.
+    String serializedHiveConf = jobConf.get(HCatConstants.HCAT_KEY_HIVE_CONF);
+    if (serializedHiveConf != null && !serializedHiveConf.trim().isEmpty()) {
+      Properties overrides =
+          HCatalogUtils.deserializeHCatalogProperties(
+              serializedHiveConf, HCatConstants.HCAT_KEY_HIVE_CONF);
+      if (overrides == null) {
+        return Collections.emptyMap();
+      }
+      Map<String, String> result = new HashMap<>();
+      for (String key : overrides.stringPropertyNames()) {
+        result.put(key, overrides.getProperty(key));
+      }
+      return result;
+    }
+    // When HCAT_KEY_HIVE_CONF is blank, getHCatKeyHiveConf only parses hive-site.xml overrides
+    // from the classpath (no Java deserialization).
+    Map<String, String> overrides = HCatUtil.getHCatKeyHiveConf(jobConf);
+    return overrides == null ? Collections.emptyMap() : overrides;
   }
 }

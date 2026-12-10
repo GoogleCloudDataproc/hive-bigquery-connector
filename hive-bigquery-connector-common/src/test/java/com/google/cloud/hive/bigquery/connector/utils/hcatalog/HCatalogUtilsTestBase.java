@@ -250,6 +250,29 @@ public abstract class HCatalogUtilsTestBase {
   }
 
   @Test
+  public void testDeserializeHCatalogPropertiesRoundTripAndRejectsGadget() throws IOException {
+    Properties props = new Properties();
+    props.setProperty("fs.gs.block.size", "134217728");
+    String serialized = HCatUtil.serialize(props);
+    Properties deserialized =
+        HCatalogUtils.deserializeHCatalogProperties(
+            serialized, "mapreduce.lib.hcatoutput.hive.conf");
+    assertThat(deserialized.getProperty("fs.gs.block.size")).isEqualTo("134217728");
+
+    Properties evil = new Properties();
+    evil.put("k", new Gadget());
+    String evilSerialized = HCatUtil.serialize(evil);
+    RuntimeException exception =
+        assertThrows(
+            RuntimeException.class,
+            () ->
+                HCatalogUtils.deserializeHCatalogProperties(
+                    evilSerialized, "mapreduce.lib.hcatoutput.hive.conf"));
+    assertThat(exception).hasMessageThat().contains(Gadget.class.getName());
+    assertThat(Gadget.deserialized).isFalse();
+  }
+
+  @Test
   public void testRejectsProxy() throws IOException {
     Serializable proxy =
         (Serializable)
