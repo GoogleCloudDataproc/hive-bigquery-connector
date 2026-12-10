@@ -23,12 +23,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.google.cloud.hive.bigquery.connector.config.CredentialsDigest;
 import com.google.cloud.hive.bigquery.connector.input.BigQueryInputFormat;
 import com.google.cloud.hive.bigquery.connector.output.BigQueryOutputFormat;
+import com.google.common.collect.ImmutableMap;
+import java.io.File;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Properties;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.hive.ql.plan.TableDesc;
+import org.apache.hadoop.mapred.JobConf;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 public class BigQueryStorageHandlerTest {
 
@@ -102,31 +106,55 @@ public class BigQueryStorageHandlerTest {
   }
 
   @Test
-  public void testConfigureInputJobPropertiesRecordsCredentialsDigest() {
+  public void testConfigureInputJobCredentialsRecordsClaimAndDigest() {
     BigQueryStorageHandler handler = createHandler();
     handler.getConf().set("bq.impersonation.service.account", "sa@example.iam.gserviceaccount.com");
-    Map<String, String> jobProperties = new HashMap<>();
-    handler.configureInputJobProperties(createTableDesc("comment"), jobProperties);
-    // setConf adds the GCS connector settings before the digest is computed
+    Map<String, String> secrets = new HashMap<>();
+    handler.configureInputJobCredentials(createTableDesc("comment"), secrets);
     assertEquals(
-        CredentialsDigest.compute(handler.getConf()),
-        jobProperties.get("bq.connector.credentials.digest"));
-    assertTrue(
-        jobProperties
-            .get("bq.connector.credentials.digest")
-            .matches(
-                "[0-9a-f]{64}:(.*,)?bq.impersonation.service.account,"
-                    + "(.*,)?fs.gs.auth.access.token.provider,"
-                    + "fs.gs.auth.access.token.provider.impl,fs.gs.auth.type(,.*)?"),
-        jobProperties.toString());
+        ImmutableMap.of(
+            "bq.connector.split.claim",
+            "true",
+            "bq.connector.credentials.digest",
+            CredentialsDigest.compute(handler.getConf())),
+        secrets);
+  }
+
+  @Test
+  public void testSetConfDoesNotChangeTheConfiguration() {
+    // setConf often gets HiveServer2's session configuration, so the GCS connector settings must
+    // only go to job configurations.
+    Configuration conf = new Configuration(false);
+    BigQueryStorageHandler handler = new BigQueryStorageHandler();
+    handler.setConf(conf);
+    assertEquals(0, conf.size());
+    JobConf jobConf = new JobConf(false);
+    conf.set("hive.execution.engine", "tez");
+    handler.configureJobConf(createTableDesc(), jobConf);
+    assertEquals(
+        "com.google.cloud.hive.bigquery.connector.GCSConnectorAccessTokenProvider",
+        jobConf.get("fs.gs.auth.access.token.provider.impl"));
+    assertEquals("ACCESS_TOKEN_PROVIDER", jobConf.get("fs.gs.auth.type"));
+    assertEquals(null, conf.get("fs.gs.auth.type"));
   }
 
   @Test
   public void testConfigureInputJobPropertiesAllowsRegularProperties() {
     Map<String, String> jobProperties = new HashMap<>();
     createHandler().configureInputJobProperties(createTableDesc("comment"), jobProperties);
-    assertEquals(
-        java.util.Collections.singleton("bq.connector.credentials.digest"), jobProperties.keySet());
+    assertTrue(jobProperties.isEmpty());
+  }
+
+  @Test
+  public void testConfigureOutputJobPropertiesRecordsCredentialsDigest(@TempDir File tempDir) {
+    BigQueryStorageHandler handler = createHandler();
+    handler.getConf().set("hive.query.id", "query123");
+    handler.getConf().set("hadoop.tmp.dir", tempDir.getAbsolutePath());
+    handler.getConf().set("bq.impersonation.service.account", "sa@example.iam.gserviceaccount.com");
+    String expected = CredentialsDigest.compute(handler.getConf());
+    Map<String, String> jobProperties = new HashMap<>();
+    handler.configureOutputJobProperties(createTableDesc("comment"), jobProperties);
+    assertEquals(expected, jobProperties.get("bq.connector.credentials.digest"));
   }
 
   @Test

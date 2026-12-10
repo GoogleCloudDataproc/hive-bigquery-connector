@@ -650,11 +650,13 @@ or `SERDEPROPERTIES` contain any of the following, because anyone who can create
 could otherwise choose the credentials used by everyone who queries it. Keys are matched ignoring
 case and leading or trailing whitespace:
 
-* Keys that start with `bq.credentials.`, `bq.access.token`, `bq.impersonation.`,
-  `google.cloud.auth.`, `fs.gs.auth.`, `mapreduce.lib.hcat`, or `hive.bq.connector.`
+* Keys that start with `bq.credentials.`, `bq.access.token`, `bq.impersonation.`, `bq.work.dir.`,
+  `fs.`, `google.cloud.`, `mapreduce.lib.hcat`, or `hive.bq.connector.`. This covers the GCS
+  connector's credentials, endpoints, proxies, and file system classes.
+* `hadoop.security.credential.provider.path`
 * The connector's internal keys `bq.output.tables`, `bq.create.tables`,
-  `...this.is.an.output.job...`, `bq.connector.query.id`, `hcat.output.schema`, and
-  `bq.connector.credentials.digest`
+  `...this.is.an.output.job...`, `bq.connector.query.id`, `hcat.output.schema`,
+  `bq.connector.credentials.digest`, and `bq.connector.split.claim`
 
 `CREATE TABLE` and `ALTER TABLE ... SET TBLPROPERTIES` fail if they set any of these keys. Reads and
 writes of an existing table that has them fail with an error that lists the keys. To fix such a
@@ -665,9 +667,10 @@ BigQuery table.
 
 The connector also fails a query if another table in it (for example, a table that doesn't use the
 BigQuery storage handler) sets credential properties as table properties. To detect this, it
-compares the credential properties in the job configuration with those that HiveServer2 had when it
-compiled the query. So keep the credential properties the same in the HiveServer2 and worker
-configurations.
+compares the credential, GCS connector, and work directory properties in the job configuration with
+those that HiveServer2 had when it compiled the query. So keep these properties the same in the
+HiveServer2 and worker configurations, and don't add them to `hive.conf.hidden.list`: Hive blanks
+hidden properties in job configurations, so such queries fail.
 
 To keep end users from changing these properties with `SET` statements, we also recommend that you:
 

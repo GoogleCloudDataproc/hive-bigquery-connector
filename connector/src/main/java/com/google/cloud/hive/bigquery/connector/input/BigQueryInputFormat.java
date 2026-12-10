@@ -50,10 +50,10 @@ public class BigQueryInputFormat
   @Override
   public RecordReader<NullWritable, ObjectWritable> getRecordReader(
       InputSplit inputSplit, JobConf jobConf, Reporter reporter) {
-    // The split itself can only come from getSplits, which checked the storage handler (and, for
-    // fetch tasks, removed storage_handler from this same configuration). Here, only check that no
+    // The split itself can only come from getSplits, which checked (and, for fetch tasks, consumed
+    // from this same configuration) the storage handler's split claim. Here, only check that no
     // other table changed the credential settings.
-    StorageHandlerCheck.checkCredentialsDigest(jobConf);
+    StorageHandlerCheck.checkReadCredentialsDigest(jobConf);
     DataFormat readDataFormat = HiveBigQueryConfig.from(jobConf).getReadDataFormat();
     if (readDataFormat.equals(DataFormat.ARROW)) {
       return new ArrowRecordReader((BigQueryInputSplit) inputSplit, jobConf);

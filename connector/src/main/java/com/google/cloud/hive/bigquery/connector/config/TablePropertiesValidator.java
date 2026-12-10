@@ -41,8 +41,11 @@ public final class TablePropertiesValidator {
           "bq.credentials.", // bq.credentials.key, bq.credentials.file
           "bq.access.token", // bq.access.token, bq.access.token.provider.fqcn/.config
           "bq.impersonation.", // bq.impersonation.service.account[.for.user.*|.for.group.*]
-          "google.cloud.auth.", // GCS connector credentials file, used as a fallback
-          "fs.gs.auth.", // GCS connector auth type and token provider class
+          "bq.work.dir.", // location of the job details files read by writers and committers
+          // Hadoop file system settings, including the GCS connector's credentials, endpoints,
+          // proxies, and classes (fs.gs.auth.*, fs.gs.storage.root.url, fs.<scheme>.impl, ...)
+          "fs.",
+          "google.cloud.", // GCS connector credentials, endpoints, and proxies
           "mapreduce.lib.hcat", // HCatalog job info (serialized Java objects)
           "hive.bq.connector."); // connector test hooks
 
@@ -57,7 +60,9 @@ public final class TablePropertiesValidator {
           HiveBigQueryConfig.THIS_IS_AN_OUTPUT_JOB,
           "bq.connector.query.id",
           "hcat.output.schema",
-          CredentialsDigest.DIGEST_KEY);
+          "hadoop.security.credential.provider.path",
+          CredentialsDigest.DIGEST_KEY,
+          CredentialsDigest.SPLIT_CLAIM_KEY);
 
   private static final Pattern SAFE_TABLE_NAME =
       Pattern.compile("^[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)?$");

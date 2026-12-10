@@ -108,8 +108,11 @@ public class BigQueryStorageHandler implements HiveStoragePredicateHandler, Hive
 
   @Override
   public void setConf(Configuration configuration) {
+    // Don't set the GCS connector's settings here: this is often HiveServer2's session
+    // configuration, so every later query in the session (including ones on plain GCS tables)
+    // would use the connector's GCS access token provider. configureJobConf sets them on job
+    // configurations instead.
     this.conf = configuration;
-    setGCSAccessTokenProvider(this.conf);
   }
 
   @Override
@@ -172,6 +175,9 @@ public class BigQueryStorageHandler implements HiveStoragePredicateHandler, Hive
   @Override
   public void configureOutputJobProperties(TableDesc tableDesc, Map<String, String> jobProperties) {
     validateTableProperties(tableDesc);
+    // Hive applies the output table's job properties after its table properties, and other tables
+    // in the query can only fill in missing keys, so they can't override this. See
+    // CredentialsDigest.
     jobProperties.put(CredentialsDigest.DIGEST_KEY, CredentialsDigest.compute(conf));
 
     // A workaround for mr mode, as MapRedTask.execute resets mapred.output.committer.class
@@ -195,14 +201,18 @@ public class BigQueryStorageHandler implements HiveStoragePredicateHandler, Hive
   @Override
   public void configureInputJobProperties(TableDesc tableDesc, Map<String, String> jobProperties) {
     validateTableProperties(tableDesc);
-    // Hive applies job properties after table properties, so another table in the query can't
-    // override this. See CredentialsDigest.
-    jobProperties.put(CredentialsDigest.DIGEST_KEY, CredentialsDigest.compute(conf));
   }
 
+  /**
+   * Records the proof that this storage handler was called for the table, and the digest of the
+   * credential settings, as job secrets. Hive copies them into the job's credentials, which table
+   * properties can't set, so the input format can tell them apart from table properties. See
+   * StorageHandlerCheck and CredentialsDigest.
+   */
   @Override
-  public void configureInputJobCredentials(TableDesc tableDesc, Map<String, String> map) {
-    // Do nothing
+  public void configureInputJobCredentials(TableDesc tableDesc, Map<String, String> secrets) {
+    secrets.put(CredentialsDigest.SPLIT_CLAIM_KEY, "true");
+    secrets.put(CredentialsDigest.DIGEST_KEY, CredentialsDigest.compute(conf));
   }
 
   @Override

@@ -16,20 +16,29 @@
 package com.google.cloud.hive.bigquery.connector;
 
 import com.google.cloud.hive.bigquery.connector.config.CredentialsDigest;
+import java.nio.charset.StandardCharsets;
 import java.util.Properties;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.hive.metastore.api.hive_metastoreConstants;
+import org.apache.hadoop.io.Text;
+import org.apache.hadoop.mapred.JobConf;
+import org.apache.hadoop.security.Credentials;
 
 /**
- * Makes sure the connector's input format, output format, and committer only run for tables that
- * use the BigQuery storage handler.
+ * Makes sure the connector's input format, output format, committer, and GCS access token provider
+ * only run for tables that use the BigQuery storage handler, with the credential settings the query
+ * was compiled with.
  *
  * <p>The table property checks in {@link BigQueryStorageHandler} only run because Hive calls the
- * storage handler, which it does exactly when the table's {@code storage_handler} property is set.
- * A native table (without {@code STORED BY}) could otherwise name the connector's input or output
- * format directly, skip those checks, and still have Hive copy its table properties (including
- * credentials) into the job configuration. Setting {@code storage_handler} by hand makes Hive call
- * the storage handler, so its checks run.
+ * storage handler. A native table (without {@code STORED BY}) could otherwise name the connector's
+ * input or output format directly, skip those checks, and still have Hive copy its table properties
+ * (including credentials) into the job configuration. Plain job configuration properties can't
+ * prove that the storage handler was called, because table properties are copied into the same
+ * configuration. For reads, the storage handler therefore records its proof as job secrets (see
+ * {@link BigQueryStorageHandler#configureInputJobCredentials}), which Hive copies into the job's
+ * credentials and table properties can't set. For writes, Hive passes the output table's own
+ * properties to the output format, so their {@code storage_handler} property can be checked
+ * directly.
  */
 public final class StorageHandlerCheck {
 
@@ -58,12 +67,12 @@ public final class StorageHandlerCheck {
     }
   }
 
-  /** Throws unless the given job configuration belongs to a BigQuery storage handler table. */
-  public static void check(Configuration conf) {
-    check(conf.get(STORAGE_HANDLER_KEY));
-  }
-
-  /** Throws unless the given table properties belong to a BigQuery storage handler table. */
+  /**
+   * Throws unless the given table properties belong to a BigQuery storage handler table. Only use
+   * this with table properties as Hive passes them (for example, to getHiveRecordWriter), never
+   * with a job configuration: Hadoop trims configuration keys, so a table property named "
+   * storage_handler" (which makes Hive skip the storage handler) would pass.
+   */
   public static void check(Properties tableProperties) {
     check(tableProperties == null ? null : tableProperties.getProperty(STORAGE_HANDLER_KEY));
   }
@@ -74,32 +83,80 @@ public final class StorageHandlerCheck {
     }
   }
 
+  static String getSecret(JobConf jobConf, String key) {
+    Credentials credentials = jobConf.getCredentials();
+    byte[] value = credentials == null ? null : credentials.getSecretKey(new Text(key));
+    return value == null || value.length == 0 ? null : new String(value, StandardCharsets.UTF_8);
+  }
+
   /**
-   * Throws unless the job configuration's credential settings match the digest the storage handler
-   * recorded at compile time. A missing digest means the storage handler wasn't called for the
-   * table, so it gets the same error as a missing storage handler.
+   * Checks a job configuration before computing input splits, and consumes its split claim.
+   *
+   * <p>Hive's HiveInputFormat passes one configuration (sharing one set of credentials) to the
+   * input format of every table a map work reads, adding each table's properties and secrets in
+   * turn and never removing any. Removing the claim makes sure a later table whose storage handler
+   * wasn't called can't reuse this table's claim. The next BigQuery table adds it again.
    */
-  public static void checkCredentialsDigest(Configuration jobConf) {
-    if (!CredentialsDigest.isPresent(jobConf)) {
+  public static void checkAndClaimSplitConf(JobConf jobConf) {
+    if (getSecret(jobConf, CredentialsDigest.SPLIT_CLAIM_KEY) == null) {
       throw new IllegalArgumentException(errorMessage());
     }
-    CredentialsDigest.verify(jobConf);
+    jobConf.getCredentials().removeSecretKey(new Text(CredentialsDigest.SPLIT_CLAIM_KEY));
+    checkReadCredentialsDigest(jobConf);
   }
 
   /**
-   * Checks a job configuration before computing input splits, then removes its storage_handler
-   * property. Hive's HiveInputFormat passes one configuration to the input format of every table a
-   * map work reads, adding each table's properties in turn and never removing any. Removing the
-   * property makes sure a later table without the storage handler can't reuse this table's value.
-   * The next BigQuery table sets it again from its own properties.
+   * Throws unless the job configuration's credential settings match the digest the storage handler
+   * recorded as a job secret at compile time. A missing digest means the storage handler wasn't
+   * called for the table, so it gets the same error as a missing storage handler.
    */
-  public static void checkAndClaimSplitConf(Configuration jobConf) {
-    check(jobConf);
-    jobConf.unset(STORAGE_HANDLER_KEY);
-    checkCredentialsDigest(jobConf);
+  public static void checkReadCredentialsDigest(JobConf jobConf) {
+    String expected = getSecret(jobConf, CredentialsDigest.DIGEST_KEY);
+    if (expected == null) {
+      throw new IllegalArgumentException(errorMessage());
+    }
+    CredentialsDigest.verify(jobConf, expected);
   }
 
-  static String errorMessage() {
+  /**
+   * Throws unless the job configuration's credential settings match the digest the storage handler
+   * recorded as a job property of the output table at compile time.
+   */
+  public static void checkWriteCredentialsDigest(Configuration jobConf) {
+    String expected = jobConf.getRaw(CredentialsDigest.DIGEST_KEY);
+    if (expected == null) {
+      throw new IllegalArgumentException(errorMessage());
+    }
+    CredentialsDigest.verify(jobConf, expected);
+  }
+
+  /**
+   * Throws unless the configuration given to the GCS access token provider comes from a job that
+   * reads or writes a BigQuery storage handler table, with the credential settings the query was
+   * compiled with.
+   */
+  public static void checkGcsAccessTokenProviderConf(Configuration conf) {
+    if (conf instanceof JobConf
+        && getSecret((JobConf) conf, CredentialsDigest.DIGEST_KEY) != null) {
+      checkReadCredentialsDigest((JobConf) conf);
+    } else {
+      checkWriteCredentialsDigest(conf);
+    }
+  }
+
+  /**
+   * Returns a copy of a trusted configuration (one that no table properties were copied into, such
+   * as HiveServer2's or a MapReduce job's own configuration in a committer) set up for the GCS
+   * connector to use the connector's credentials.
+   */
+  public static Configuration trustedGcsConf(Configuration trustedConf) {
+    Configuration gcsConf = new Configuration(trustedConf);
+    BigQueryStorageHandler.setGCSAccessTokenProvider(gcsConf);
+    gcsConf.set(CredentialsDigest.DIGEST_KEY, CredentialsDigest.compute(gcsConf));
+    return gcsConf;
+  }
+
+  public static String errorMessage() {
     return String.format(
         "The BigQuery connector's input format, output format, and SerDe can only be used by tables"
             + " created with STORED BY '%s'. Recreate the table with that clause.",

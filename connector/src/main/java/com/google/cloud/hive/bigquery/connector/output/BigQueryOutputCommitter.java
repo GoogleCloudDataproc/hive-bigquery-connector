@@ -36,9 +36,14 @@ import org.slf4j.LoggerFactory;
 public class BigQueryOutputCommitter extends OutputCommitter {
   private static final Logger LOG = LoggerFactory.getLogger(BigQueryOutputCommitter.class);
 
-  public static void commit(Configuration conf, JobDetails jobDetails) throws IOException {
+  public static void commit(Configuration trustedConf, JobDetails jobDetails) throws IOException {
     // The job details' table properties come from the output table's descriptor.
     StorageHandlerCheck.check(jobDetails.getTableProperties());
+    // The committer runs with HiveServer2's configuration (Tez) or the MapReduce job's own
+    // configuration, neither of which table properties are copied into, so it's safe to let the
+    // GCS connector use the connector's credentials here (for example, to list and delete the
+    // indirect write method's temporary files).
+    Configuration conf = StorageHandlerCheck.trustedGcsConf(trustedConf);
     HiveBigQueryConfig opts = HiveBigQueryConfig.from(conf, jobDetails.getTableProperties());
     String writeMethod = opts.getWriteMethod();
     // Pick the appropriate OutputCommitter (direct or indirect) based on the
@@ -99,7 +104,7 @@ public class BigQueryOutputCommitter extends OutputCommitter {
       if (writeMethod.equals(HiveBigQueryConfig.WRITE_METHOD_DIRECT)) {
         DirectOutputCommitter.abortJob(jobConf, jobDetails);
       }
-      JobUtils.deleteJobTempOutput(jobConf, jobDetails);
+      JobUtils.deleteJobTempOutput(StorageHandlerCheck.trustedGcsConf(jobConf), jobDetails);
     }
     super.abortJob(jobContext, status);
   }

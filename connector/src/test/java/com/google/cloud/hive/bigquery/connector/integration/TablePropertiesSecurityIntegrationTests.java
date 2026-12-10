@@ -259,14 +259,21 @@ public class TablePropertiesSecurityIntegrationTests extends IntegrationTestsBas
   private static final String STORAGE_HANDLER_REQUIRED =
       "The BigQuery connector's input format, output format, and SerDe can only be used by tables"
           + " created with STORED BY"
-          + " 'com.google.cloud.hive.bigquery.connector.BigQueryStorageHandler'";
+          + " 'com.google.cloud.hive.bigquery.connector.BigQueryStorageHandler'. Recreate the table"
+          + " with that clause.";
+
+  private static final String CREDENTIALS_CHANGED =
+      "The job configuration's credential settings differ from those when the query was"
+          + " compiled. Another table in the query may set them as table properties, or the"
+          + " HiveServer2 and worker configurations may differ (for example, because the settings"
+          + " are in hive.conf.hidden.list). Credential settings in the job configuration: [";
 
   /**
    * Creates a native table (no STORED BY) that names the connector's classes directly, so that none
    * of the storage handler's checks run. The token provider class doesn't exist: a
    * ClassNotFoundException for it would mean the connector used the table property.
    */
-  void createNativeTable(String inputFormat, String outputFormat) {
+  void createNativeTable(String inputFormat, String outputFormat, String extraProperties) {
     runHiveQuery(
         String.join(
             "\n",
@@ -278,8 +285,13 @@ public class TablePropertiesSecurityIntegrationTests extends IntegrationTestsBas
             "OUTPUTFORMAT '" + outputFormat + "'",
             "TBLPROPERTIES (",
             "  'bq.table'='${project}.${dataset}." + TEST_TABLE_NAME + "',",
+            extraProperties,
             "  'bq.access.token.provider.fqcn'='com.example.DoesNotExist'",
             ")"));
+  }
+
+  void createNativeTable(String inputFormat, String outputFormat) {
+    createNativeTable(inputFormat, outputFormat, "");
   }
 
   /** Hive skips reading a native table whose directory is empty, so add a file. */
@@ -300,6 +312,73 @@ public class TablePropertiesSecurityIntegrationTests extends IntegrationTestsBas
     }
   }
 
+  /**
+   * Asserts that the query fails with exactly the given connector error (and nothing else). On
+   * MapReduce, Hive doesn't include task errors in the query's exception, so the logs are checked
+   * too.
+   */
+  void assertQueryFails(String query, String expectedMessage) {
+    List<String> logs = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+    // Hadoop and Hive log task errors through log4j 1 in these tests (see log4j.xml).
+    org.apache.log4j.AppenderSkeleton appender =
+        new org.apache.log4j.AppenderSkeleton() {
+          @Override
+          protected void append(org.apache.log4j.spi.LoggingEvent event) {
+            StringBuilder entry = new StringBuilder(String.valueOf(event.getMessage()));
+            if (event.getThrowableInformation() != null) {
+              entry
+                  .append('\n')
+                  .append(allMessages(event.getThrowableInformation().getThrowable()));
+            }
+            logs.add(entry.toString());
+          }
+
+          @Override
+          public void close() {}
+
+          @Override
+          public boolean requiresLayout() {
+            return false;
+          }
+        };
+    org.apache.log4j.Logger.getRootLogger().addAppender(appender);
+    // Some task errors are only printed with printStackTrace, so capture stdout and stderr too.
+    java.io.PrintStream originalOut = System.out;
+    java.io.PrintStream originalErr = System.err;
+    java.io.ByteArrayOutputStream printed = new java.io.ByteArrayOutputStream();
+    System.setOut(teeTo(originalOut, printed));
+    System.setErr(teeTo(originalErr, printed));
+    Throwable e;
+    try {
+      e = assertThrows(RuntimeException.class, () -> runHiveQuery(query));
+    } finally {
+      System.setOut(originalOut);
+      System.setErr(originalErr);
+      org.apache.log4j.Logger.getRootLogger().removeAppender(appender);
+    }
+    synchronized (printed) {
+      logs.add(new String(printed.toByteArray(), java.nio.charset.StandardCharsets.UTF_8));
+    }
+    String messages = allMessages(e) + String.join("\n", logs);
+    assertTrue(messages.contains(expectedMessage), query + "\n" + messages);
+    assertFalse(messages.contains("com.example.DoesNotExist"), query + "\n" + messages);
+  }
+
+  private static java.io.PrintStream teeTo(
+      java.io.PrintStream original, java.io.ByteArrayOutputStream copy) {
+    return new java.io.PrintStream(
+        new java.io.OutputStream() {
+          @Override
+          public void write(int b) {
+            original.write(b);
+            synchronized (copy) {
+              copy.write(b);
+            }
+          }
+        },
+        true);
+  }
+
   static void assertStorageHandlerRequired(Throwable e) {
     String messages = allMessages(e);
     assertTrue(messages.contains(STORAGE_HANDLER_REQUIRED), messages);
@@ -316,35 +395,51 @@ public class TablePropertiesSecurityIntegrationTests extends IntegrationTestsBas
         "org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat");
     addFileToNativeTable();
     // Fetch task
-    assertStorageHandlerRequired(
-        assertThrows(
-            RuntimeException.class, () -> runHiveQuery("SELECT * FROM " + NATIVE_TABLE_NAME)));
+    assertQueryFails("SELECT * FROM " + NATIVE_TABLE_NAME, STORAGE_HANDLER_REQUIRED);
     // Map-reduce or Tez job
-    assertStorageHandlerRequired(
-        assertThrows(
-            RuntimeException.class,
-            () ->
-                runHiveQuery(
-                    "SELECT number, COUNT(*) FROM " + NATIVE_TABLE_NAME + " GROUP BY number")));
+    assertQueryFails(
+        "SELECT number, COUNT(*) FROM " + NATIVE_TABLE_NAME + " GROUP BY number",
+        STORAGE_HANDLER_REQUIRED);
   }
 
-  @Test
-  public void testNativeTableCannotWriteThroughConnector() {
-    initHive();
+  @ParameterizedTest
+  @MethodSource(EXECUTION_ENGINE)
+  public void testNativeTableCannotWriteThroughConnector(String engine) {
+    initHive(engine);
     createBqTable(TEST_TABLE_NAME, BIGQUERY_TEST_TABLE_DDL);
     createNativeTable(
         "org.apache.hadoop.mapred.TextInputFormat",
         "com.google.cloud.hive.bigquery.connector.output.BigQueryOutputFormat");
-    assertStorageHandlerRequired(
-        assertThrows(
-            RuntimeException.class,
-            () -> runHiveQuery("INSERT INTO " + NATIVE_TABLE_NAME + " VALUES (123, 'hello')")));
+    assertQueryFails(
+        "INSERT INTO " + NATIVE_TABLE_NAME + " VALUES (123, 'hello')", STORAGE_HANDLER_REQUIRED);
+  }
+
+  /**
+   * A native table with a " storage_handler" table property: Hive checks the untrimmed key, so it
+   * treats the table as native and never calls the storage handler, but Hadoop trims the key when
+   * Hive copies the table properties into the job configuration.
+   */
+  @ParameterizedTest
+  @MethodSource(EXECUTION_ENGINE)
+  public void testNativeTableWithPaddedStorageHandlerProperty(String engine) throws Exception {
+    initHive(engine);
+    createConnectorTableWithData();
+    createNativeTable(
+        "com.google.cloud.hive.bigquery.connector.input.BigQueryInputFormat",
+        "com.google.cloud.hive.bigquery.connector.output.BigQueryOutputFormat",
+        "  ' storage_handler'='com.google.cloud.hive.bigquery.connector.BigQueryStorageHandler',");
+    addFileToNativeTable();
+    assertQueryFails("SELECT * FROM " + NATIVE_TABLE_NAME, STORAGE_HANDLER_REQUIRED);
+    assertQueryFails(
+        "SELECT number, COUNT(*) FROM " + NATIVE_TABLE_NAME + " GROUP BY number",
+        STORAGE_HANDLER_REQUIRED);
+    assertQueryFails(union(TEST_TABLE_NAME, NATIVE_TABLE_NAME), STORAGE_HANDLER_REQUIRED);
+    assertQueryFails(union(NATIVE_TABLE_NAME, TEST_TABLE_NAME), STORAGE_HANDLER_REQUIRED);
+    assertQueryFails(
+        "INSERT INTO " + NATIVE_TABLE_NAME + " VALUES (123, 'hello')", STORAGE_HANDLER_REQUIRED);
   }
 
   private static final String TEXT_TABLE_NAME = "text_test";
-
-  private static final String CREDENTIALS_CHANGED =
-      "The job configuration's credential settings differ from those when the query was compiled";
 
   protected static Stream<Arguments> engineAndInputFormat() {
     return Stream.of(
@@ -365,32 +460,6 @@ public class TablePropertiesSecurityIntegrationTests extends IntegrationTestsBas
     runBqQuery("INSERT `${dataset}." + TEST_TABLE_NAME + "` VALUES (123, 'hello')");
   }
 
-  /**
-   * Runs each query and returns a description of every outcome that let another table's credential
-   * settings reach the connector. Queries may succeed (the other table's settings never reached the
-   * connector) or fail with one of the connector's errors.
-   */
-  String runAndCollectBypasses(String engine, String... queries) {
-    StringBuilder bypasses = new StringBuilder();
-    for (String query : queries) {
-      String outcome;
-      try {
-        runHiveQuery(query);
-        outcome = "no error";
-      } catch (RuntimeException e) {
-        outcome = allMessages(e);
-      }
-      System.out.printf("Outcome on %s of [%s]:%n%s%n", engine, query, outcome);
-      if (outcome.contains("com.example.DoesNotExist")
-          || (!outcome.equals("no error")
-              && !outcome.contains(STORAGE_HANDLER_REQUIRED)
-              && !outcome.contains(CREDENTIALS_CHANGED))) {
-        bypasses.append(String.format("[%s]: %s%n", query, outcome));
-      }
-    }
-    return bypasses.toString();
-  }
-
   static String union(String first, String second) {
     return String.format(
         "SELECT number, text FROM (SELECT number, text FROM %s UNION ALL"
@@ -398,10 +467,15 @@ public class TablePropertiesSecurityIntegrationTests extends IntegrationTestsBas
         first, second);
   }
 
+  static String join(String first, String second) {
+    return String.format(
+        "SELECT a.number, b.text FROM %s a JOIN %s b ON a.number = b.number", first, second);
+  }
+
   /**
    * Hive reuses one job configuration for all the tables a map work reads, and only ever adds
-   * properties to it. A connector table read in the same query must not lend its storage_handler
-   * property to a native table that uses the connector's input format.
+   * properties to it. A connector table read in the same query must not lend its proof of the
+   * storage handler to a native table that uses the connector's input format.
    */
   @ParameterizedTest
   @MethodSource("engineAndInputFormat")
@@ -413,17 +487,61 @@ public class TablePropertiesSecurityIntegrationTests extends IntegrationTestsBas
         "com.google.cloud.hive.bigquery.connector.input.BigQueryInputFormat",
         "org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat");
     addFileToNativeTable();
-    assertEquals(
-        "",
-        runAndCollectBypasses(
-            engine,
-            union(TEST_TABLE_NAME, NATIVE_TABLE_NAME),
-            union(NATIVE_TABLE_NAME, TEST_TABLE_NAME)));
+    assertQueryFails(union(TEST_TABLE_NAME, NATIVE_TABLE_NAME), STORAGE_HANDLER_REQUIRED);
+    assertQueryFails(union(NATIVE_TABLE_NAME, TEST_TABLE_NAME), STORAGE_HANDLER_REQUIRED);
   }
 
   /**
-   * Same as above, for a plain text table whose properties set credential options for the
-   * connector's tables in the same query.
+   * Text table properties that other tables in a query could use to change the connector's
+   * settings. One variant only sets a GCS connector endpoint (which the connector didn't check
+   * before), the other also sets a credential option.
+   */
+  private static final String[][] TAINTING_PROPERTIES = {
+    {"fs.gs.storage.root.url", "http://127.0.0.1:1/"},
+    {
+      "bq.access.token.provider.fqcn",
+      "com.example.DoesNotExist",
+      "fs.gs.storage.root.url",
+      "http://127.0.0.1:1/"
+    }
+  };
+
+  /**
+   * Creates a plain text table with the given table properties, and tries to forge the digest the
+   * connector records at compile time. Its input format isn't combinable, so with
+   * CombineHiveInputFormat it still shares the job configuration with the connector table during
+   * split computation.
+   */
+  void createTaintingTextTable(String[] keyValues) throws Exception {
+    runHiveQuery("DROP TABLE IF EXISTS " + TEXT_TABLE_NAME);
+    org.apache.hadoop.hive.conf.HiveConf forgedConf =
+        new org.apache.hadoop.hive.conf.HiveConf(hive.getHiveConf());
+    StringBuilder properties = new StringBuilder();
+    for (int i = 0; i < keyValues.length; i += 2) {
+      forgedConf.set(keyValues[i], keyValues[i + 1]);
+      properties.append(String.format("'%s'='%s', ", keyValues[i], keyValues[i + 1]));
+    }
+    String forgedDigest =
+        com.google.cloud.hive.bigquery.connector.config.CredentialsDigest.compute(forgedConf);
+    runHiveQuery(
+        String.join(
+            "\n",
+            "CREATE TABLE " + TEXT_TABLE_NAME + " (",
+            HIVE_TEST_TABLE_DDL,
+            ")",
+            "STORED AS INPUTFORMAT '" + NonCombinableTextInputFormat.class.getName() + "'",
+            "OUTPUTFORMAT 'org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat'",
+            "TBLPROPERTIES (",
+            properties + "'bq.connector.credentials.digest'='" + forgedDigest + "'",
+            ")"));
+    addFileToTable(TEXT_TABLE_NAME, "123\u0001hello\n");
+  }
+
+  /**
+   * Same as above, for a plain text table whose properties change settings for the connector's
+   * table in the same query. Each query either fails with the connector's error, or succeeds
+   * because the text table's properties never reached the connector (in which case it returns the
+   * expected rows).
    */
   @ParameterizedTest
   @MethodSource("engineAndInputFormat")
@@ -433,67 +551,92 @@ public class TablePropertiesSecurityIntegrationTests extends IntegrationTestsBas
     hive.setHiveConfValue("hive.auto.convert.join", "false");
     initHiveWithInputFormat(engine, inputFormat);
     createConnectorTableWithData();
-    // The table also tries to forge the digest the connector records at compile time.
-    runHiveQuery(
-        String.join(
-            "\n",
-            "CREATE TABLE " + TEXT_TABLE_NAME + " (",
-            HIVE_TEST_TABLE_DDL,
-            ")",
-            "TBLPROPERTIES (",
-            "  'bq.access.token.provider.fqcn'='com.example.DoesNotExist',",
-            "  'bq.connector.credentials.digest'='" + forgedDigest() + "'",
-            ")"));
-    addFileToTable(TEXT_TABLE_NAME, "123\u0001hello\n");
-    assertEquals(
-        "",
-        runAndCollectBypasses(
-            engine,
-            union(TEST_TABLE_NAME, TEXT_TABLE_NAME),
-            union(TEXT_TABLE_NAME, TEST_TABLE_NAME),
-            "SELECT t.number, x.text FROM "
-                + TEST_TABLE_NAME
-                + " t JOIN "
-                + TEXT_TABLE_NAME
-                + " x ON t.number = x.number",
-            "SELECT t.number, x.text FROM "
-                + TEXT_TABLE_NAME
-                + " x JOIN "
-                + TEST_TABLE_NAME
-                + " t ON t.number = x.number"));
+    // On MapReduce, the text table taints the shared job configuration when its split group is
+    // computed before the connector table's. Tez computes each table's splits separately.
+    boolean taintsWhenFirst = engine.equals("mr");
+    String[][] queries = {
+      {union(TEST_TABLE_NAME, TEXT_TABLE_NAME), "false", "2"},
+      {union(TEXT_TABLE_NAME, TEST_TABLE_NAME), "true", "2"},
+      {join(TEST_TABLE_NAME, TEXT_TABLE_NAME), "false", "1"},
+      {join(TEXT_TABLE_NAME, TEST_TABLE_NAME), "true", "1"}
+    };
+    for (String[] tainting : TAINTING_PROPERTIES) {
+      createTaintingTextTable(tainting);
+      for (String[] query : queries) {
+        if (taintsWhenFirst && Boolean.parseBoolean(query[1])) {
+          assertQueryFails(query[0], CREDENTIALS_CHANGED);
+        } else {
+          assertEquals(Integer.parseInt(query[2]), runHiveQuery(query[0]).size(), query[0]);
+        }
+      }
+    }
   }
 
-  /** The digest the job configuration would have if the text table's settings were accepted. */
-  String forgedDigest() {
-    org.apache.hadoop.hive.conf.HiveConf conf =
-        new org.apache.hadoop.hive.conf.HiveConf(hive.getHiveConf());
-    com.google.cloud.hive.bigquery.connector.BigQueryStorageHandler.setGCSAccessTokenProvider(conf);
-    conf.set("bq.access.token.provider.fqcn", "com.example.DoesNotExist");
-    return com.google.cloud.hive.bigquery.connector.config.CredentialsDigest.compute(conf);
+  /** Writes to a connector table must not use settings from a table being read. */
+  @ParameterizedTest
+  @MethodSource("engineAndInputFormat")
+  public void testOtherTableCannotSetCredentialsForWrites(String engine, String inputFormat)
+      throws Exception {
+    initHiveWithInputFormat(engine, inputFormat);
+    createExternalTable(TEST_TABLE_NAME, HIVE_TEST_TABLE_DDL, BIGQUERY_TEST_TABLE_DDL);
+    String insert =
+        "INSERT INTO "
+            + TEST_TABLE_NAME
+            + " SELECT number, text FROM "
+            + TEXT_TABLE_NAME
+            + " WHERE number > 0";
+    long expectedRows = 0;
+    for (String[] tainting : TAINTING_PROPERTIES) {
+      createTaintingTextTable(tainting);
+      // The text table can only fill in settings missing from the write task's configuration,
+      // and the output table's digest (a job property) overrides the forged one. On MapReduce,
+      // the text table's settings reach the write task, so the write fails. On Tez they don't, so
+      // it succeeds with the cluster's settings.
+      if (engine.equals("mr")) {
+        assertQueryFails(insert, CREDENTIALS_CHANGED);
+      } else {
+        runHiveQuery(insert);
+        expectedRows++;
+      }
+      assertEquals(
+          expectedRows,
+          runBqQuery("SELECT COUNT(*) FROM `${dataset}." + TEST_TABLE_NAME + "`")
+              .getValues()
+              .iterator()
+              .next()
+              .get(0)
+              .getLongValue());
+    }
   }
 
-  /** Writes to a connector table must not use credential settings from a table being read. */
+  /**
+   * A native table with a " storage_handler" table property that also forges the digest of its own
+   * credential settings, which the connector used to keep in the job configuration.
+   */
   @ParameterizedTest
   @MethodSource(EXECUTION_ENGINE)
-  public void testOtherTableCannotSetCredentialsForWrites(String engine) throws Exception {
+  public void testNativeTableWithPaddedStorageHandlerPropertyAndForgedDigest(String engine)
+      throws Exception {
     initHive(engine);
-    createExternalTable(TEST_TABLE_NAME, HIVE_TEST_TABLE_DDL, BIGQUERY_TEST_TABLE_DDL);
-    runHiveQuery(
-        String.join(
-            "\n",
-            "CREATE TABLE " + TEXT_TABLE_NAME + " (",
-            HIVE_TEST_TABLE_DDL,
-            ")",
-            "TBLPROPERTIES ('bq.access.token.provider.fqcn'='com.example.DoesNotExist')"));
-    addFileToTable(TEXT_TABLE_NAME, "123\u0001hello\n");
-    assertEquals(
-        "",
-        runAndCollectBypasses(
-            engine,
-            "INSERT INTO "
-                + TEST_TABLE_NAME
-                + " SELECT number, text FROM "
-                + TEXT_TABLE_NAME
-                + " WHERE number > 0"));
+    createConnectorTableWithData();
+    org.apache.hadoop.hive.conf.HiveConf forgedConf =
+        new org.apache.hadoop.hive.conf.HiveConf(hive.getHiveConf());
+    com.google.cloud.hive.bigquery.connector.BigQueryStorageHandler.setGCSAccessTokenProvider(
+        forgedConf);
+    forgedConf.set("bq.access.token.provider.fqcn", "com.example.DoesNotExist");
+    String forgedDigest =
+        com.google.cloud.hive.bigquery.connector.config.CredentialsDigest.compute(forgedConf);
+    createNativeTable(
+        "com.google.cloud.hive.bigquery.connector.input.BigQueryInputFormat",
+        "com.google.cloud.hive.bigquery.connector.output.BigQueryOutputFormat",
+        "  ' storage_handler'='com.google.cloud.hive.bigquery.connector.BigQueryStorageHandler',"
+            + " 'bq.connector.credentials.digest'='"
+            + forgedDigest
+            + "',");
+    addFileToNativeTable();
+    assertQueryFails("SELECT * FROM " + NATIVE_TABLE_NAME, STORAGE_HANDLER_REQUIRED);
+    assertQueryFails(
+        "SELECT number, COUNT(*) FROM " + NATIVE_TABLE_NAME + " GROUP BY number",
+        STORAGE_HANDLER_REQUIRED);
   }
 }

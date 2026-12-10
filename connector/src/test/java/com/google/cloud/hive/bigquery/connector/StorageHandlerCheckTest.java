@@ -17,51 +17,100 @@ package com.google.cloud.hive.bigquery.connector;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.google.cloud.hive.bigquery.connector.config.CredentialsDigest;
+import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConfig;
 import com.google.cloud.hive.bigquery.connector.input.BigQueryInputFormat;
 import com.google.cloud.hive.bigquery.connector.input.BigQueryInputSplit;
 import com.google.cloud.hive.bigquery.connector.output.BigQueryOutputCommitter;
 import com.google.cloud.hive.bigquery.connector.output.BigQueryOutputFormat;
+import com.google.cloud.hive.bigquery.connector.utils.JobUtils;
+import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.Properties;
 import org.apache.hadoop.conf.Configuration;
+import org.apache.hadoop.fs.Path;
+import org.apache.hadoop.io.Text;
 import org.apache.hadoop.io.Writable;
 import org.apache.hadoop.mapred.JobConf;
+import org.apache.hadoop.mapred.JobContextImpl;
+import org.apache.hadoop.mapred.JobID;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 public class StorageHandlerCheckTest {
 
-  private static final String EXPECTED_MESSAGE =
+  private static final String STORAGE_HANDLER_REQUIRED =
       "The BigQuery connector's input format, output format, and SerDe can only be used by tables"
           + " created with STORED BY"
           + " 'com.google.cloud.hive.bigquery.connector.BigQueryStorageHandler'. Recreate the table"
           + " with that clause.";
 
+  private static String credentialsChanged(String keys) {
+    return "The job configuration's credential settings differ from those when the query was"
+        + " compiled. Another table in the query may set them as table properties, or the"
+        + " HiveServer2 and worker configurations may differ (for example, because the settings"
+        + " are in hive.conf.hidden.list). Credential settings in the job configuration: "
+        + keys;
+  }
+
+  private static final String HANDLER = BigQueryStorageHandler.class.getName();
+
   /** Stands in for a version-specific subclass of the storage handler. */
   public static class SubclassStorageHandler extends BigQueryStorageHandler {}
 
-  /** A JobConf like the one Hive builds for a native table that names the connector's classes. */
-  private static JobConf nativeTableJobConf() {
-    JobConf jobConf = new JobConf(false);
-    jobConf.set("bq.table", "myproject.mydataset.mytable");
-    jobConf.set("bq.access.token.provider.fqcn", "com.example.DoesNotExist");
+  private static void assertStorageHandlerRequired(Throwable e) {
+    assertEquals(STORAGE_HANDLER_REQUIRED, e.getMessage());
+  }
+
+  /** The configuration the storage handler sees at compile time. */
+  private static Configuration compileConf(String... keyValues) {
+    Configuration conf = new Configuration(false);
+    conf.set("bq.table", "myproject.mydataset.mytable");
+    conf.set("bq.impersonation.service.account", "sa@example.iam.gserviceaccount.com");
+    for (int i = 0; i < keyValues.length; i += 2) {
+      conf.set(keyValues[i], keyValues[i + 1]);
+    }
+    return conf;
+  }
+
+  private static void addSecret(JobConf jobConf, String key, String value) {
+    jobConf.getCredentials().addSecretKey(new Text(key), value.getBytes(StandardCharsets.UTF_8));
+  }
+
+  /** The job configuration Hive builds for reading a BigQuery storage handler table. */
+  private static JobConf readJobConf(Configuration compileConf) {
+    JobConf jobConf = new JobConf(compileConf);
+    jobConf.set("storage_handler", HANDLER);
+    addSecret(jobConf, CredentialsDigest.SPLIT_CLAIM_KEY, "true");
+    addSecret(jobConf, CredentialsDigest.DIGEST_KEY, CredentialsDigest.compute(compileConf));
     return jobConf;
   }
 
-  private static void assertStorageHandlerRequired(Throwable e) {
-    assertEquals(EXPECTED_MESSAGE, e.getMessage());
+  /** The job configuration Hive builds for writing a BigQuery storage handler table. */
+  private static JobConf writeJobConf(Configuration compileConf) {
+    JobConf jobConf = new JobConf(compileConf);
+    jobConf.set(CredentialsDigest.DIGEST_KEY, CredentialsDigest.compute(compileConf));
+    return jobConf;
+  }
+
+  private static Properties outputTableProperties(String storageHandlerKey) {
+    Properties properties = new Properties();
+    properties.setProperty("name", "default.mytable");
+    properties.setProperty(storageHandlerKey, HANDLER);
+    return properties;
   }
 
   @Test
   public void testIsBigQueryStorageHandler() {
-    assertTrue(
-        StorageHandlerCheck.isBigQueryStorageHandler(
-            "com.google.cloud.hive.bigquery.connector.BigQueryStorageHandler"));
+    assertTrue(StorageHandlerCheck.isBigQueryStorageHandler(HANDLER));
     assertTrue(
         StorageHandlerCheck.isBigQueryStorageHandler(SubclassStorageHandler.class.getName()));
   }
@@ -85,56 +134,200 @@ public class StorageHandlerCheckTest {
   }
 
   @Test
-  public void testCheckConfigurationAndProperties() {
-    Configuration conf = new Configuration(false);
-    conf.set("storage_handler", "com.google.cloud.hive.bigquery.connector.BigQueryStorageHandler");
-    StorageHandlerCheck.check(conf);
-    Properties properties = new Properties();
-    properties.setProperty(
-        "storage_handler", "com.google.cloud.hive.bigquery.connector.BigQueryStorageHandler");
-    StorageHandlerCheck.check(properties);
-
-    assertThrows(
-        IllegalArgumentException.class, () -> StorageHandlerCheck.check(new Configuration(false)));
-    assertThrows(IllegalArgumentException.class, () -> StorageHandlerCheck.check(new Properties()));
-    assertThrows(
-        IllegalArgumentException.class, () -> StorageHandlerCheck.check((Properties) null));
+  public void testCheckProperties() {
+    StorageHandlerCheck.check(outputTableProperties("storage_handler"));
+    // Hive skips the storage handler for this key, and Properties don't trim it
+    assertStorageHandlerRequired(
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> StorageHandlerCheck.check(outputTableProperties(" storage_handler"))));
+    assertStorageHandlerRequired(
+        assertThrows(
+            IllegalArgumentException.class, () -> StorageHandlerCheck.check(new Properties())));
+    assertStorageHandlerRequired(
+        assertThrows(
+            IllegalArgumentException.class, () -> StorageHandlerCheck.check((Properties) null)));
   }
 
   @Test
-  public void testInputFormatRejectsNativeTable() {
-    BigQueryInputFormat inputFormat = new BigQueryInputFormat();
+  public void testGetSplitsRequiresSplitClaim() {
+    // A native table with a " storage_handler" table property: Hive skips the storage handler,
+    // but Hadoop trims the key in the job configuration. The table can also set a digest property.
+    JobConf jobConf = new JobConf(compileConf());
+    jobConf.set(" storage_handler", HANDLER);
+    jobConf.set("bq.access.token.provider.fqcn", "com.example.DoesNotExist");
+    jobConf.set(CredentialsDigest.DIGEST_KEY, CredentialsDigest.compute(jobConf));
+    assertEquals(HANDLER, jobConf.get("storage_handler"));
     assertStorageHandlerRequired(
         assertThrows(
-            IllegalArgumentException.class, () -> inputFormat.getSplits(nativeTableJobConf(), 1)));
+            IllegalArgumentException.class, () -> new BigQueryInputFormat().getSplits(jobConf, 1)));
+  }
+
+  @Test
+  public void testGetSplitsConsumesSplitClaim() {
+    // Make building the BigQuery client fail right away, without any network call, with a token
+    // provider class that doesn't exist (recorded at compile time, so the digest matches).
+    JobConf jobConf =
+        readJobConf(compileConf("bq.access.token.provider.fqcn", "com.example.DoesNotExist"));
+    BigQueryInputFormat inputFormat = new BigQueryInputFormat();
+    RuntimeException e =
+        assertThrows(RuntimeException.class, () -> inputFormat.getSplits(jobConf, 1));
+    // The checks passed: the failure comes from building the client
+    assertFalse(e instanceof IllegalArgumentException, e.toString());
+    assertTrue(
+        causeChain(e).contains("ClassNotFoundException: com.example.DoesNotExist"), causeChain(e));
+    assertNull(StorageHandlerCheck.getSecret(jobConf, CredentialsDigest.SPLIT_CLAIM_KEY));
+    // A table read later with the same configuration can't reuse the claim
+    assertStorageHandlerRequired(
+        assertThrows(IllegalArgumentException.class, () -> inputFormat.getSplits(jobConf, 1)));
+  }
+
+  private static String causeChain(Throwable e) {
+    StringBuilder chain = new StringBuilder();
+    for (Throwable t = e; t != null; t = t.getCause()) {
+      chain.append(t).append('\n');
+    }
+    return chain.toString();
+  }
+
+  @Test
+  public void testGetSplitsRejectsChangedCredentials() {
+    JobConf jobConf = readJobConf(compileConf());
+    jobConf.set("bq.access.token.provider.fqcn", "com.example.DoesNotExist");
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class, () -> new BigQueryInputFormat().getSplits(jobConf, 1));
+    assertEquals(
+        credentialsChanged("[bq.access.token.provider.fqcn, bq.impersonation.service.account]"),
+        e.getMessage());
+  }
+
+  @Test
+  public void testGetSplitsRejectsChangedGcsEndpoint() {
+    JobConf jobConf = readJobConf(compileConf());
+    jobConf.set("fs.gs.storage.root.url", "http://127.0.0.1:1/");
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class, () -> new BigQueryInputFormat().getSplits(jobConf, 1));
+    assertEquals(
+        credentialsChanged("[bq.impersonation.service.account, fs.gs.storage.root.url]"),
+        e.getMessage());
+  }
+
+  @Test
+  public void testGetSplitsRejectsChangedSubstitutedValue() {
+    // A credential setting that refers to a property no table property check covers
+    Configuration compileConf =
+        compileConf("bq.credentials.file", "${cred.dir}/key.json", "cred.dir", "/etc/cluster");
+    JobConf jobConf = readJobConf(compileConf);
+    jobConf.set("cred.dir", "/tmp/attacker");
+    assertEquals("/tmp/attacker/key.json", jobConf.get("bq.credentials.file"));
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class, () -> new BigQueryInputFormat().getSplits(jobConf, 1));
+    assertEquals(
+        credentialsChanged("[bq.credentials.file, bq.impersonation.service.account]"),
+        e.getMessage());
+  }
+
+  @Test
+  public void testGetSplitsRequiresDigestSecret() {
+    JobConf jobConf = new JobConf(compileConf());
+    addSecret(jobConf, CredentialsDigest.SPLIT_CLAIM_KEY, "true");
+    // A digest property (for example, from a table property) doesn't count
+    jobConf.set(CredentialsDigest.DIGEST_KEY, CredentialsDigest.compute(jobConf));
+    assertStorageHandlerRequired(
+        assertThrows(
+            IllegalArgumentException.class, () -> new BigQueryInputFormat().getSplits(jobConf, 1)));
+  }
+
+  @Test
+  public void testGetRecordReaderChecksDigestSecret() {
+    BigQueryInputFormat inputFormat = new BigQueryInputFormat();
+    JobConf withoutSecret = new JobConf(compileConf());
+    withoutSecret.set(CredentialsDigest.DIGEST_KEY, CredentialsDigest.compute(withoutSecret));
+    assertStorageHandlerRequired(
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> inputFormat.getRecordReader(new BigQueryInputSplit(), withoutSecret, null)));
+
+    JobConf tainted = readJobConf(compileConf());
+    tainted.set("bq.access.token.provider.fqcn", "com.example.DoesNotExist");
+    assertEquals(
+        credentialsChanged("[bq.access.token.provider.fqcn, bq.impersonation.service.account]"),
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> inputFormat.getRecordReader(new BigQueryInputSplit(), tainted, null))
+            .getMessage());
+  }
+
+  @Test
+  public void testGetRecordWriterRefusesDirectCalls() {
+    JobConf jobConf = writeJobConf(compileConf());
+    jobConf.set("storage_handler", HANDLER);
     assertStorageHandlerRequired(
         assertThrows(
             IllegalArgumentException.class,
             () ->
-                inputFormat.getRecordReader(new BigQueryInputSplit(), nativeTableJobConf(), null)));
+                new BigQueryOutputFormat()
+                    .getRecordWriter(null, jobConf, "default.mytable", null)));
   }
 
   @Test
-  public void testOutputFormatRejectsNativeTable() {
+  public void testGetHiveRecordWriterChecks() {
     BigQueryOutputFormat outputFormat = new BigQueryOutputFormat();
-    Properties tableProperties = new Properties();
-    tableProperties.setProperty("name", "default.native_test");
-    tableProperties.setProperty("bq.access.token.provider.fqcn", "com.example.DoesNotExist");
-    // Even if an input table of the same job lent its storage_handler to the job configuration
-    JobConf jobConf = nativeTableJobConf();
-    jobConf.set("storage_handler", BigQueryStorageHandler.class.getName());
+    // Output table without the storage handler (the job configuration may get one from an input
+    // table)
+    JobConf jobConf = writeJobConf(compileConf());
+    jobConf.set("storage_handler", HANDLER);
+    Properties nativeTable = new Properties();
+    nativeTable.setProperty("name", "default.native_test");
     assertStorageHandlerRequired(
         assertThrows(
             IllegalArgumentException.class,
             () ->
                 outputFormat.getHiveRecordWriter(
-                    jobConf, null, Writable.class, false, tableProperties, null)));
+                    jobConf, null, Writable.class, false, nativeTable, null)));
     assertStorageHandlerRequired(
         assertThrows(
             IllegalArgumentException.class,
             () ->
-                outputFormat.getRecordWriter(
-                    null, nativeTableJobConf(), "default.native_test", null)));
+                outputFormat.getHiveRecordWriter(
+                    jobConf,
+                    null,
+                    Writable.class,
+                    false,
+                    outputTableProperties(" storage_handler"),
+                    null)));
+    // No digest recorded
+    JobConf withoutDigest = new JobConf(compileConf());
+    assertStorageHandlerRequired(
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                outputFormat.getHiveRecordWriter(
+                    withoutDigest,
+                    null,
+                    Writable.class,
+                    false,
+                    outputTableProperties("storage_handler"),
+                    null)));
+    // Credential settings changed by another table
+    JobConf tainted = writeJobConf(compileConf());
+    tainted.set("fs.gs.authorization.handler.impl", "com.example.DoesNotExist");
+    assertEquals(
+        credentialsChanged("[bq.impersonation.service.account, fs.gs.authorization.handler.impl]"),
+        assertThrows(
+                IllegalArgumentException.class,
+                () ->
+                    outputFormat.getHiveRecordWriter(
+                        tainted,
+                        null,
+                        Writable.class,
+                        false,
+                        outputTableProperties("storage_handler"),
+                        null))
+            .getMessage());
   }
 
   @Test
@@ -147,101 +340,81 @@ public class StorageHandlerCheckTest {
     assertStorageHandlerRequired(
         assertThrows(
             IllegalArgumentException.class,
-            () -> BigQueryOutputCommitter.commit(nativeTableJobConf(), jobDetails)));
+            () -> BigQueryOutputCommitter.commit(new JobConf(compileConf()), jobDetails)));
   }
 
-  private static final String CREDENTIALS_CHANGED =
-      "The job configuration's credential settings differ from those when the query was"
-          + " compiled, probably because another table in the query sets them as table"
-          + " properties: [bq.access.token.provider.fqcn]";
-
-  /** A JobConf like the one Hive builds for a connector table, with the compile-time digest. */
-  private static JobConf connectorTableJobConf() {
+  @Test
+  public void testAbortJobSkipsJobDetailsWithoutStorageHandler(@TempDir File tempDir)
+      throws Exception {
     JobConf jobConf = new JobConf(false);
-    jobConf.set("bq.table", "myproject.mydataset.mytable");
-    jobConf.set("fs.gs.auth.type", "ACCESS_TOKEN_PROVIDER");
-    jobConf.set(CredentialsDigest.DIGEST_KEY, CredentialsDigest.compute(jobConf));
-    jobConf.set("storage_handler", BigQueryStorageHandler.class.getName());
-    return jobConf;
+    jobConf.set("hive.query.id", "query123");
+    jobConf.set("hadoop.tmp.dir", tempDir.getAbsolutePath());
+    jobConf.set(HiveBigQueryConfig.OUTPUT_TABLES_KEY, "default.native_test|default.mytable");
+    File nativeOutput = writeJobDetails(jobConf, tempDir, "default.native_test", false);
+    File legitOutput = writeJobDetails(jobConf, tempDir, "default.mytable", true);
+
+    new BigQueryOutputCommitter().abortJob(new JobContextImpl(jobConf, new JobID("test", 1)), 1);
+
+    assertTrue(nativeOutput.exists());
+    assertFalse(legitOutput.exists());
   }
 
-  @Test
-  public void testGetSplitsRemovesStorageHandler() {
-    // Hive passes the same configuration to the input format of the next table it reads, so a
-    // native table read later can't reuse this table's storage_handler.
-    JobConf jobConf = connectorTableJobConf();
-    // Make building the BigQuery client fail right away, without any network call, by recording
-    // a token provider class that doesn't exist in the compile-time digest.
-    jobConf.set("bq.access.token.provider.fqcn", "com.example.DoesNotExist");
-    jobConf.set(CredentialsDigest.DIGEST_KEY, CredentialsDigest.compute(jobConf));
-    BigQueryInputFormat inputFormat = new BigQueryInputFormat();
-    assertThrows(RuntimeException.class, () -> inputFormat.getSplits(jobConf, 1));
-    assertEquals(null, jobConf.get("storage_handler"));
-    assertStorageHandlerRequired(
-        assertThrows(IllegalArgumentException.class, () -> inputFormat.getSplits(jobConf, 1)));
-  }
-
-  @Test
-  public void testGetSplitsRejectsChangedCredentials() {
-    JobConf jobConf = connectorTableJobConf();
-    jobConf.set("bq.access.token.provider.fqcn", "com.example.DoesNotExist");
-    IllegalArgumentException e =
-        assertThrows(
-            IllegalArgumentException.class, () -> new BigQueryInputFormat().getSplits(jobConf, 1));
-    assertEquals(CREDENTIALS_CHANGED, e.getMessage());
-  }
-
-  @Test
-  public void testGetRecordReaderRejectsChangedCredentials() {
-    JobConf jobConf = connectorTableJobConf();
-    // Fetch tasks call getRecordReader with the configuration getSplits removed it from
-    jobConf.unset("storage_handler");
-    jobConf.set("bq.access.token.provider.fqcn", "com.example.DoesNotExist");
-    IllegalArgumentException e =
-        assertThrows(
-            IllegalArgumentException.class,
-            () ->
-                new BigQueryInputFormat().getRecordReader(new BigQueryInputSplit(), jobConf, null));
-    assertEquals(CREDENTIALS_CHANGED, e.getMessage());
-  }
-
-  @Test
-  public void testRecordWritersRejectChangedCredentials() {
-    BigQueryOutputFormat outputFormat = new BigQueryOutputFormat();
+  /** Writes job details for an indirect write and returns its temporary output directory. */
+  private static File writeJobDetails(
+      JobConf jobConf, File tempDir, String tableName, boolean withStorageHandler)
+      throws Exception {
     Properties tableProperties = new Properties();
-    tableProperties.setProperty("name", "default.mytable");
-    tableProperties.setProperty("storage_handler", BigQueryStorageHandler.class.getName());
-    JobConf jobConf = connectorTableJobConf();
-    jobConf.set("bq.access.token.provider.fqcn", "com.example.DoesNotExist");
-    assertEquals(
-        CREDENTIALS_CHANGED,
-        assertThrows(
-                IllegalArgumentException.class,
-                () ->
-                    outputFormat.getHiveRecordWriter(
-                        jobConf, null, Writable.class, false, tableProperties, null))
-            .getMessage());
-    assertEquals(
-        CREDENTIALS_CHANGED,
-        assertThrows(
-                IllegalArgumentException.class,
-                () -> outputFormat.getRecordWriter(null, jobConf, "default.mytable", null))
-            .getMessage());
+    tableProperties.setProperty("name", tableName);
+    tableProperties.setProperty("bq.table", "myproject.mydataset.mytable");
+    tableProperties.setProperty(HiveBigQueryConfig.WRITE_METHOD_KEY, "indirect");
+    if (withStorageHandler) {
+      tableProperties.setProperty("storage_handler", HANDLER);
+    }
+    File output = new File(tempDir, "output-" + tableName);
+    assertTrue(output.mkdirs());
+    Files.write(new File(output, "data.avro").toPath(), new byte[] {1});
+    JobDetails jobDetails = new JobDetails();
+    jobDetails.setTableProperties(tableProperties);
+    jobDetails.setJobTempOutputPath(new Path(output.getAbsolutePath()));
+    JobDetails.writeJobDetailsFile(
+        jobConf, JobUtils.getJobDetailsFilePath(jobConf, tableName), jobDetails);
+    return output;
   }
 
   @Test
-  public void testRecordWritersRejectMissingDigest() {
-    Properties tableProperties = new Properties();
-    tableProperties.setProperty("name", "default.mytable");
-    tableProperties.setProperty("storage_handler", BigQueryStorageHandler.class.getName());
-    JobConf jobConf = connectorTableJobConf();
-    jobConf.unset(CredentialsDigest.DIGEST_KEY);
+  public void testGcsAccessTokenProviderChecks() {
+    // A static token keeps building the credentials offline
+    Configuration compileConf = compileConf("bq.access.token", "not-a-real-token");
+    // A plain GCS table's configuration that names the provider
+    Configuration plainTable = new Configuration(compileConf);
+    BigQueryStorageHandler.setGCSAccessTokenProvider(plainTable);
     assertStorageHandlerRequired(
         assertThrows(
             IllegalArgumentException.class,
-            () ->
-                new BigQueryOutputFormat()
-                    .getHiveRecordWriter(
-                        jobConf, null, Writable.class, false, tableProperties, null)));
+            () -> new GCSConnectorAccessTokenProvider().setConf(plainTable)));
+
+    // A write task's configuration with the output table's digest. The connector's own
+    // fs.gs.auth.* settings don't change the digest.
+    JobConf writeTask = writeJobConf(compileConf);
+    BigQueryStorageHandler.setGCSAccessTokenProvider(writeTask);
+    new GCSConnectorAccessTokenProvider().setConf(writeTask);
+    writeTask.set("bq.impersonation.service.account", "other@example.iam.gserviceaccount.com");
+    assertEquals(
+        credentialsChanged("[bq.access.token, bq.impersonation.service.account]"),
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> new GCSConnectorAccessTokenProvider().setConf(writeTask))
+            .getMessage());
+
+    // A read job's configuration with the digest secret
+    JobConf readTask = readJobConf(compileConf);
+    new GCSConnectorAccessTokenProvider().setConf(readTask);
+
+    // A trusted configuration in a committer
+    Configuration gcsConf = StorageHandlerCheck.trustedGcsConf(compileConf);
+    assertEquals(
+        GCSConnectorAccessTokenProvider.class.getName(),
+        gcsConf.get("fs.gs.auth.access.token.provider.impl"));
+    new GCSConnectorAccessTokenProvider().setConf(gcsConf);
   }
 }

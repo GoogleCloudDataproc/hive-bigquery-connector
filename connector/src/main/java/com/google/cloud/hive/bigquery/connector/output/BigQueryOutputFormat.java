@@ -45,9 +45,11 @@ public class BigQueryOutputFormat
   public org.apache.hadoop.mapred.RecordWriter<NullWritable, Writable> getRecordWriter(
       FileSystem fileSystem, JobConf jobConf, String hmsDbTableName, Progressable progressable)
       throws IOException {
-    StorageHandlerCheck.check(jobConf);
-    StorageHandlerCheck.checkCredentialsDigest(jobConf);
-    return createRecordWriter(jobConf, hmsDbTableName);
+    // Hive always calls getHiveRecordWriter, which gets the output table's own properties. A job
+    // configuration alone can't prove that the table uses the storage handler (Hadoop trims
+    // property names, so a " storage_handler" table property would look like the real one), so
+    // refuse direct calls.
+    throw new IllegalArgumentException(StorageHandlerCheck.errorMessage());
   }
 
   private org.apache.hadoop.mapred.RecordWriter<NullWritable, Writable> createRecordWriter(
@@ -72,9 +74,10 @@ public class BigQueryOutputFormat
       Progressable progressable)
       throws IOException {
     // Hive passes the output table's properties here. The job configuration may instead hold the
-    // properties of an input table, so it can't be used to check the output table.
+    // properties of an input table, so it can't be used to check the output table. Properties
+    // keys aren't trimmed, so a " storage_handler" table property doesn't pass.
     StorageHandlerCheck.check(properties);
-    StorageHandlerCheck.checkCredentialsDigest(jobConf);
+    StorageHandlerCheck.checkWriteCredentialsDigest(jobConf);
     String hmsDbTableName = properties.getProperty("name");
     if (hmsDbTableName == null) {
       throw new RuntimeException("properties do have have hive table name");
