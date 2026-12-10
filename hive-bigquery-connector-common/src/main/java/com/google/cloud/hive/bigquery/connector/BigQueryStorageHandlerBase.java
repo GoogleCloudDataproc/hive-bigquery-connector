@@ -58,6 +58,7 @@ import org.apache.hadoop.hive.ql.metadata.HiveStoragePredicateHandler;
 import org.apache.hadoop.hive.ql.plan.ExprNodeDesc;
 import org.apache.hadoop.hive.ql.plan.ExprNodeGenericFuncDesc;
 import org.apache.hadoop.hive.ql.plan.TableDesc;
+import org.apache.hadoop.hive.ql.plan.TableScanDesc;
 import org.apache.hadoop.hive.ql.security.authorization.DefaultHiveAuthorizationProvider;
 import org.apache.hadoop.hive.ql.security.authorization.HiveAuthorizationProvider;
 import org.apache.hadoop.hive.serde2.AbstractSerDe;
@@ -221,9 +222,7 @@ public abstract class BigQueryStorageHandlerBase
   }
 
   /**
-   * Fails the query if the table has properties that must only come from the cluster configuration,
-   * then records the connector's storage handler and a digest of the credential settings (see
-   * {@link CredentialsDigest}) in the job properties.
+   * Fails the query if the table has properties that must only come from the cluster configuration.
    *
    * <p>Hive calls the configure*JobProperties methods at compile time on HiveServer2, before it
    * copies the table properties into the job configuration. On executors, a table property can't be
@@ -233,21 +232,22 @@ public abstract class BigQueryStorageHandlerBase
    * copy the table properties into the job configuration, but it does copy the job properties,
    * which is why the storage handler is also recorded there.
    */
-  protected void validateTableAndRecordJobProperties(
-      TableDesc tableDesc, Map<String, String> jobProperties) {
-    SortedSet<String> deniedKeys =
-        TablePropertiesValidator.findDeniedKeys(tableDesc.getProperties());
+  protected void validateTableProperties(TableDesc tableDesc, boolean allowClearedFilter) {
+    Properties tableProperties = tableDesc.getProperties();
+    SortedSet<String> deniedKeys = TablePropertiesValidator.findDeniedKeys(tableProperties);
+    if (allowClearedFilter
+        && tableProperties != null
+        && "".equals(tableProperties.getProperty(TableScanDesc.FILTER_EXPR_CONF_STR))) {
+      // configureInputJobProperties sets FILTER_EXPR_CONF_STR="" on tableDesc.getProperties()
+      // so Hive's copyTablePropertiesToConf wipes any value leaked by another table in a shared
+      // MapReduce JobConf (e.g. a self-join where Hive skips pushFilters). Hive 3 calls
+      // configureInputJobCredentials on the same TableDesc afterwards (and Hive may call
+      // configureInputJobProperties more than once), so ignore that exact empty sentinel on reads.
+      deniedKeys.remove(TableScanDesc.FILTER_EXPR_CONF_STR);
+    }
     if (!deniedKeys.isEmpty()) {
       throw new IllegalArgumentException(
           getDeniedTablePropertiesMessage(tableDesc.getTableName(), deniedKeys));
-    }
-    if (jobProperties != null) {
-      jobProperties.put(
-          hive_metastoreConstants.META_TABLE_STORAGE, StorageHandlerCheck.STORAGE_HANDLER_CLASS);
-      // conf is the session's configuration, before Hive adds any table's properties to it. Hive
-      // applies job properties after table properties, so another table in the query can't
-      // override this. See CredentialsDigest.
-      jobProperties.put(CredentialsDigest.DIGEST_KEY, CredentialsDigest.compute(conf));
     }
   }
 
@@ -258,8 +258,8 @@ public abstract class BigQueryStorageHandlerBase
    */
   protected void validateTableAndRecordReadJobSecrets(
       TableDesc tableDesc, Map<String, String> jobSecrets) {
-    validateTableAndRecordJobProperties(tableDesc, null);
-    jobSecrets.putAll(StorageHandlerCheck.createReadJobSecrets(conf));
+    validateTableProperties(tableDesc, /* allowClearedFilter= */ true);
+    jobSecrets.putAll(StorageHandlerCheck.createReadJobSecrets(conf, tableDesc.getProperties()));
   }
 
   /**
@@ -278,7 +278,7 @@ public abstract class BigQueryStorageHandlerBase
     }
     Credentials credentials = ((JobConf) conf).getCredentials();
     for (Map.Entry<String, String> secret :
-        StorageHandlerCheck.createReadJobSecrets(conf).entrySet()) {
+        StorageHandlerCheck.createReadJobSecrets(conf, tableDesc.getProperties()).entrySet()) {
       credentials.addSecretKey(
           new Text(secret.getKey()), secret.getValue().getBytes(StandardCharsets.UTF_8));
     }
@@ -286,8 +286,19 @@ public abstract class BigQueryStorageHandlerBase
 
   @Override
   public void configureOutputJobProperties(TableDesc tableDesc, Map<String, String> jobProperties) {
-    validateTableAndRecordJobProperties(tableDesc, jobProperties);
+    validateTableProperties(tableDesc, /* allowClearedFilter= */ false);
     Properties tableProperties = tableDesc.getProperties();
+    if (jobProperties != null) {
+      CredentialsDigest.pinWriteTableProperties(conf, tableProperties, jobProperties);
+      jobProperties.put(
+          hive_metastoreConstants.META_TABLE_STORAGE, StorageHandlerCheck.STORAGE_HANDLER_CLASS);
+      // conf is the session's configuration, before Hive adds any table's properties to it. Hive
+      // applies job properties after table properties, so another table in the query can't
+      // override this. See CredentialsDigest.
+      jobProperties.put(
+          CredentialsDigest.DIGEST_KEY,
+          CredentialsDigest.compute(conf, tableProperties, CredentialsDigest.Scope.WRITE));
+    }
 
     // Special treatment for HCatalog
     if (conf.get(HCatalogUtils.HCAT_OUTPUT_ID_HASH) != null
@@ -381,7 +392,16 @@ public abstract class BigQueryStorageHandlerBase
 
   @Override
   public void configureInputJobProperties(TableDesc tableDesc, Map<String, String> jobProperties) {
-    validateTableAndRecordJobProperties(tableDesc, jobProperties);
+    validateTableProperties(tableDesc, /* allowClearedFilter= */ true);
+    Properties tableProperties = tableDesc.getProperties();
+    if (jobProperties != null) {
+      CredentialsDigest.pinReadTableProperties(tableProperties, jobProperties);
+      jobProperties.put(
+          hive_metastoreConstants.META_TABLE_STORAGE, StorageHandlerCheck.STORAGE_HANDLER_CLASS);
+      jobProperties.put(
+          CredentialsDigest.READ_DIGEST_KEY,
+          CredentialsDigest.compute(conf, tableProperties, CredentialsDigest.Scope.READ));
+    }
     // Special case for HCatalog: HCatalog puts InputJobInfo in tableDesc.getJobProperties()
     // in-process (table properties can't populate TableDesc.jobProperties, and the key is a denied
     // table property anyway). Extract the needed table properties and schema/location properties
@@ -394,10 +414,16 @@ public abstract class BigQueryStorageHandlerBase
       InputJobInfo inputJobInfo =
           HCatalogUtils.deserializeHCatalogInputJobInfo(serializedInputJobInfo);
       if (jobProperties != null) {
-        for (String property : tableDesc.getProperties().stringPropertyNames()) {
-          if (!property.equals(hive_metastoreConstants.META_TABLE_STORAGE)
-              && !property.equals(CredentialsDigest.DIGEST_KEY)) {
-            jobProperties.put(property, tableDesc.getProperties().getProperty(property));
+        if (tableProperties != null) {
+          for (String property : tableProperties.stringPropertyNames()) {
+            if (!property.equals(hive_metastoreConstants.META_TABLE_STORAGE)
+                && !property.equals(CredentialsDigest.DIGEST_KEY)
+                && !property.equals(CredentialsDigest.READ_DIGEST_KEY)
+                && !property.equals(CredentialsDigest.SPLIT_CLAIM_KEY)
+                && !property.equals(CredentialsDigest.SPLIT_DIGEST_KEY)
+                && !property.equals(TableScanDesc.FILTER_EXPR_CONF_STR)) {
+              jobProperties.put(property, tableProperties.getProperty(property));
+            }
           }
         }
         if (inputJobInfo != null && inputJobInfo.getTableInfo() != null) {
@@ -405,6 +431,14 @@ public abstract class BigQueryStorageHandlerBase
         }
       }
       recordReadJobSecretsForHCatalog(tableDesc);
+    }
+    if (tableProperties != null) {
+      // Clear any serialized filter left in a shared MR/Tez JobConf by another table when
+      // HiveInputFormat skips pushFilters (for example, on a self-join where aliases.size() > 1).
+      // HiveInputFormat.addSplitsForGroup copies tableDesc.getProperties() unconditionally before
+      // pushFilters, whereas FetchOperator copies it fill-only after pushFilters, so legitimate
+      // WHERE filters are preserved on both paths.
+      tableProperties.setProperty(TableScanDesc.FILTER_EXPR_CONF_STR, "");
     }
   }
 

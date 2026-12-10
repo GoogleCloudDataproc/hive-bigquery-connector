@@ -403,7 +403,11 @@ public abstract class TablePropertiesSecurityIntegrationTestsBase extends Integr
     }
     tableProperties.append(
         String.format(
-            "'%s'='%s'", CredentialsDigest.DIGEST_KEY, CredentialsDigest.compute(taintedConf)));
+            "'%s'='%s', '%s'='%s'",
+            CredentialsDigest.DIGEST_KEY,
+            CredentialsDigest.compute(taintedConf, CredentialsDigest.Scope.WRITE),
+            CredentialsDigest.READ_DIGEST_KEY,
+            CredentialsDigest.compute(taintedConf, CredentialsDigest.Scope.READ)));
     Path location = Files.createTempDirectory("text-table");
     Files.write(location.resolve("data.txt"), "123,hello\n".getBytes(StandardCharsets.UTF_8));
     runHiveQuery(
@@ -729,7 +733,9 @@ public abstract class TablePropertiesSecurityIntegrationTestsBase extends Integr
     taintedConf.set("bq.access.token.provider.fqcn", FAKE_TOKEN_PROVIDER);
     createNativeTableWithSpaceInStorageHandlerKey(
         " bq.connector.credentials.digest",
-        CredentialsDigest.compute(taintedConf),
+        CredentialsDigest.compute(taintedConf, CredentialsDigest.Scope.WRITE),
+        " bq.connector.read.digest",
+        CredentialsDigest.compute(taintedConf, CredentialsDigest.Scope.READ),
         " bq.connector.split.claim",
         "true");
     assertQueryRejected(

@@ -178,12 +178,17 @@ public class StorageHandlerCheckTest {
           + " settings are in hive.conf.hidden.list). Credential settings in the job"
           + " configuration: [bq.access.token.provider.fqcn, fs.gs.auth.type]";
 
-  /** A JobConf like the one Hive builds for a connector table, with the compile-time digest. */
+  /** A JobConf like the one Hive builds for a connector table, with the compile-time digests. */
   private static JobConf connectorTableJobConf() {
     JobConf jobConf = new JobConf(false);
     jobConf.set("bq.table", "myproject.mydataset.mytable");
     jobConf.set("fs.gs.auth.type", "ACCESS_TOKEN_PROVIDER");
-    jobConf.set(CredentialsDigest.DIGEST_KEY, CredentialsDigest.compute(jobConf));
+    jobConf.set(
+        CredentialsDigest.READ_DIGEST_KEY,
+        CredentialsDigest.compute(jobConf, CredentialsDigest.Scope.READ));
+    jobConf.set(
+        CredentialsDigest.DIGEST_KEY,
+        CredentialsDigest.compute(jobConf, CredentialsDigest.Scope.WRITE));
     jobConf.set("storage_handler", StorageHandlerCheck.STORAGE_HANDLER_CLASS);
     return jobConf;
   }
@@ -196,7 +201,9 @@ public class StorageHandlerCheckTest {
     // Make building the BigQuery client fail right away, without any network call, by recording
     // a token provider class that doesn't exist in the compile-time digest.
     jobConf.set("bq.access.token.provider.fqcn", "com.example.DoesNotExist");
-    jobConf.set(CredentialsDigest.DIGEST_KEY, CredentialsDigest.compute(jobConf));
+    jobConf.set(
+        CredentialsDigest.READ_DIGEST_KEY,
+        CredentialsDigest.compute(jobConf, CredentialsDigest.Scope.READ));
     BigQueryInputFormat inputFormat = new BigQueryInputFormat();
     assertThrows(RuntimeException.class, () -> inputFormat.getSplits(jobConf, 1));
     assertEquals(null, jobConf.get("storage_handler"));
@@ -294,7 +301,7 @@ public class StorageHandlerCheckTest {
     JobConf jobConf = connectorTableJobConf();
     jobConf.set("bq.access.token.provider.fqcn", "com.example.DoesNotExist");
     // A digest that only matches once ${...} is expanded must not be accepted
-    jobConf.set("my.digest", CredentialsDigest.compute(jobConf));
+    jobConf.set("my.digest", CredentialsDigest.compute(jobConf, CredentialsDigest.Scope.WRITE));
     jobConf.set(CredentialsDigest.DIGEST_KEY, "${my.digest}");
     IllegalArgumentException e =
         assertThrows(
@@ -313,7 +320,9 @@ public class StorageHandlerCheckTest {
     jobConf.set("hadoop.tmp.dir", tempDir.toString());
     jobConf.set("hive.query.id", "q_f3");
     jobConf.set("bq.table", "myproject.mydataset.mytable");
-    jobConf.set(CredentialsDigest.DIGEST_KEY, CredentialsDigest.compute(jobConf));
+    jobConf.set(
+        CredentialsDigest.DIGEST_KEY,
+        CredentialsDigest.compute(jobConf, CredentialsDigest.Scope.WRITE));
 
     // Place an attacker job-details.json under an attacker table directory inside the work dir
     JobDetails attackerDetails = new JobDetails();
@@ -354,7 +363,9 @@ public class StorageHandlerCheckTest {
     jobConf.set("hadoop.tmp.dir", tempDir.toString());
     jobConf.set("hive.query.id", "q_f3_handler");
     jobConf.set("storage_handler", StorageHandlerCheck.STORAGE_HANDLER_CLASS);
-    jobConf.set(CredentialsDigest.DIGEST_KEY, CredentialsDigest.compute(jobConf));
+    jobConf.set(
+        CredentialsDigest.DIGEST_KEY,
+        CredentialsDigest.compute(jobConf, CredentialsDigest.Scope.WRITE));
 
     JobDetails tamperedDetails = new JobDetails();
     Properties tamperedProps = new Properties();
@@ -389,7 +400,9 @@ public class StorageHandlerCheckTest {
     jobConf.set("hadoop.tmp.dir", tempDir.toString());
     jobConf.set("hive.query.id", "q_f3_hcat");
     jobConf.set("storage_handler", StorageHandlerCheck.STORAGE_HANDLER_CLASS);
-    jobConf.set(CredentialsDigest.DIGEST_KEY, CredentialsDigest.compute(jobConf));
+    jobConf.set(
+        CredentialsDigest.DIGEST_KEY,
+        CredentialsDigest.compute(jobConf, CredentialsDigest.Scope.WRITE));
 
     OutputJobInfo badOutputInfo = OutputJobInfo.create("file:///tmp/evil", "pwn", null);
     jobConf.set(HCatConstants.HCAT_KEY_OUTPUT_INFO, HCatUtil.serialize(badOutputInfo));

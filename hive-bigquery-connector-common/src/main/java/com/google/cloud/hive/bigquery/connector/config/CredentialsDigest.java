@@ -22,8 +22,10 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Properties;
 import java.util.SortedMap;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.regex.Pattern;
 import org.apache.hadoop.conf.Configuration;
 
@@ -49,35 +51,86 @@ import org.apache.hadoop.conf.Configuration;
  */
 public final class CredentialsDigest {
 
-  /** Digest of the covered settings. A job secret for reads, a job property for writes. */
+  /**
+   * Which group of settings a digest covers:
+   *
+   * <ul>
+   *   <li>{@link #READ}: shared cluster-only credential/GCS/work-dir/hook settings plus
+   *       view/materialization settings (which may come from the BigQuery table being read, but not
+   *       from another table).
+   *   <li>{@link #WRITE}: shared cluster-only settings plus staging/write settings (which may come
+   *       from the BigQuery table being written, but not from another table).
+   * </ul>
+   */
+  public enum Scope {
+    READ,
+    WRITE
+  }
+
+  /** Digest of the {@link Scope#WRITE} settings, recorded as a job property of output tables. */
   public static final String DIGEST_KEY = "bq.connector.credentials.digest";
+
+  /**
+   * Digest of the {@link Scope#READ} settings. Recorded as a job secret on Hive 3 (and as a job
+   * property on Hive 1 and 2) so reads and writes never overwrite each other's digest in a shared
+   * MapReduce job configuration.
+   */
+  public static final String READ_DIGEST_KEY = "bq.connector.read.digest";
 
   /** Job secret that proves the storage handler was called for the table being read. */
   public static final String SPLIT_CLAIM_KEY = "bq.connector.split.claim";
 
-  /** Matched case-insensitively against the start of configuration keys. */
+  /**
+   * Optional Hive 3 job secret holding the {@link Scope#READ} digest for HCatalog split computation
+   * when HCatalog unpacks {@code hive-site.xml} overrides into the split job configuration (which
+   * differs from the task record reader's job configuration).
+   */
+  public static final String SPLIT_DIGEST_KEY = "bq.connector.split.digest";
+
+  /** Matched case-insensitively against the start of configuration keys (both scopes). */
   static final ImmutableList<String> COVERED_PREFIXES =
       ImmutableList.of(
           "bq.credentials.",
           "bq.access.token",
           "bq.impersonation.",
           "bq.work.dir.",
-          // All GCS connector settings: credentials, endpoints, proxies, handler classes, and
-          // anything a future GCS connector version adds
+          // All GCS connector settings: credentials, endpoints, proxies, handler classes,
+          // encryption, and anything a future GCS connector version adds
           "fs.gs.",
-          "google.cloud.auth.",
-          "google.cloud.proxy.",
-          "google.cloud.service.account.auth.");
+          "google.cloud.",
+          "hive.bq.connector.");
   // mapreduce.job.credentials.* isn't covered: Hive's ExecDriver and launchers such as Oozie set
   // mapreduce.job.credentials.binary at job submission, after compile time. StorageHandlerCheck
   // refuses unexpected values instead.
+  // hadoop.tmp.dir isn't covered (though it is denied on BigQuery tables): it always has a value
+  // from core-default.xml, so the fill-only copies used on write paths (tasks and the AM committer
+  // conf) can never override it, and reads don't use the work dir.
+  // hive.io.filter.* isn't covered (though it is denied on BigQuery tables): Hive populates it
+  // per-table during split computation for predicate pushdown.
 
-  /** Matched case-insensitively against whole configuration keys. */
+  /** Matched case-insensitively against whole configuration keys (both scopes). */
   static final ImmutableSet<String> COVERED_KEYS =
+      ImmutableSet.of("hadoop.security.credential.provider.path");
+
+  /**
+   * Read-only view and materialization settings, matched case-insensitively. Allowed on the
+   * BigQuery table being read, but another table must not inject them.
+   */
+  static final ImmutableSet<String> READ_ONLY_COVERED_KEYS =
       ImmutableSet.of(
-          "google.cloud.token.server.url",
-          "google.cloud.enable.service.account.auth",
-          "hadoop.security.credential.provider.path");
+          "viewsenabled",
+          "materializationproject",
+          "viewmaterializationproject",
+          "materializationdataset",
+          "viewmaterializationdataset",
+          "materializationexpirationtimeinminutes");
+
+  /**
+   * Write-only staging and write-mode settings, matched case-insensitively. Allowed on the BigQuery
+   * table being written, but another table must not inject them.
+   */
+  static final ImmutableSet<String> WRITE_ONLY_COVERED_KEYS =
+      ImmutableSet.of("bq.temp.gcs.path", "bq.write.method", "bq.write.at.least.once");
 
   /**
    * File system implementation classes, for example fs.gs.impl (but not fs.gs.impl.disable.cache).
@@ -87,9 +140,18 @@ public final class CredentialsDigest {
 
   private CredentialsDigest() {}
 
-  static boolean isCovered(String key) {
-    String lowerKey = key.toLowerCase(Locale.ROOT);
+  static boolean isCovered(String key, Scope scope) {
+    if (key == null) {
+      return false;
+    }
+    String lowerKey = key.trim().toLowerCase(Locale.ROOT);
     if (COVERED_KEYS.contains(lowerKey) || FS_IMPL_KEY.matcher(lowerKey).matches()) {
+      return true;
+    }
+    if (scope == Scope.READ && READ_ONLY_COVERED_KEYS.contains(lowerKey)) {
+      return true;
+    }
+    if (scope == Scope.WRITE && WRITE_ONLY_COVERED_KEYS.contains(lowerKey)) {
       return true;
     }
     for (String prefix : COVERED_PREFIXES) {
@@ -100,27 +162,72 @@ public final class CredentialsDigest {
     return false;
   }
 
+  /**
+   * Pins covered, non-denied read properties from a BigQuery table's properties into its job
+   * properties so {@code HiveInputFormat.addSplitsForGroup} ({@code copyTablePropertiesToConf},
+   * override), {@code FetchOperator}/{@code HiveInputFormat.getRecordReader} ({@code
+   * copyTableJobPropertiesToConf}, fill-only for table properties but override for job properties),
+   * and HCatalog all apply the same effective values.
+   */
+  public static void pinReadTableProperties(
+      Properties tableProperties, Map<String, String> jobProperties) {
+    if (tableProperties == null || jobProperties == null) {
+      return;
+    }
+    for (String key : new TreeSet<>(tableProperties.stringPropertyNames())) {
+      if (isCovered(key, Scope.READ) && !TablePropertiesValidator.isDenied(key)) {
+        String value = tableProperties.getProperty(key);
+        if (value != null) {
+          jobProperties.put(key.trim(), value);
+        }
+      }
+    }
+  }
+
+  /**
+   * Pins covered, non-denied write properties from a BigQuery table's properties into its job
+   * properties when the session configuration does not already set them. This matches Hive's
+   * fill-only write semantics (session wins) while ensuring HCatalog writes (which copy {@code
+   * jobProperties} rather than {@code tableDesc.getProperties()}) receive the same effective
+   * settings as the write digest.
+   */
+  public static void pinWriteTableProperties(
+      Configuration sessionConf, Properties tableProperties, Map<String, String> jobProperties) {
+    if (tableProperties == null || jobProperties == null) {
+      return;
+    }
+    for (String key : new TreeSet<>(tableProperties.stringPropertyNames())) {
+      if (isCovered(key, Scope.WRITE) && !TablePropertiesValidator.isDenied(key)) {
+        String value = tableProperties.getProperty(key);
+        String trimmedKey = key.trim();
+        if (value != null && sessionConf.get(trimmedKey) == null) {
+          jobProperties.put(trimmedKey, value);
+        }
+      }
+    }
+  }
+
   /** Returns the covered settings with their effective (variable-substituted) values. */
-  static SortedMap<String, String> coveredSettings(Configuration conf) {
+  static SortedMap<String, String> coveredSettings(Configuration conf, Scope scope) {
     SortedMap<String, String> settings = new TreeMap<>();
     for (Map.Entry<String, String> entry : conf) {
       String key = entry.getKey();
-      if (isCovered(key)) {
+      if (isCovered(key, scope)) {
         settings.put(key, conf.get(key));
       }
     }
     return settings;
   }
 
-  /** Returns the hex SHA-256 digest of the covered settings. */
-  public static String compute(Configuration conf) {
+  /** Returns the hex SHA-256 digest of the covered settings for {@code scope}. */
+  public static String compute(Configuration conf, Scope scope) {
     MessageDigest sha256;
     try {
       sha256 = MessageDigest.getInstance("SHA-256");
     } catch (NoSuchAlgorithmException e) {
       throw new IllegalStateException(e);
     }
-    for (Map.Entry<String, String> entry : coveredSettings(conf).entrySet()) {
+    for (Map.Entry<String, String> entry : coveredSettings(conf, scope).entrySet()) {
       // Length prefixes keep different key/value splits from producing the same input.
       update(sha256, entry.getKey());
       update(sha256, entry.getValue());
@@ -132,6 +239,50 @@ public final class CredentialsDigest {
     return hex.toString();
   }
 
+  /**
+   * Returns the hex SHA-256 digest of the covered settings in {@code conf} overlaid with the
+   * table's own covered, non-denied properties for {@code scope}.
+   *
+   * <p>Only covered, non-denied keys are overlaid (never arbitrary table properties) so a table
+   * cannot alter {@code ${...}} variable expansion inside covered cluster settings.
+   *
+   * <p>For {@link Scope#READ}, overlaid properties override session values (matching {@link
+   * #pinReadTableProperties}). For {@link Scope#WRITE}, overlaid properties are fill-only (matching
+   * Hive's {@code Utilities.copyTableJobPropertiesToConf} and {@link #pinWriteTableProperties},
+   * where session values win).
+   */
+  public static String compute(Configuration conf, Properties tableProperties, Scope scope) {
+    if (tableProperties == null || tableProperties.isEmpty()) {
+      return compute(conf, scope);
+    }
+    Configuration effective = null;
+    for (String key : new TreeSet<>(tableProperties.stringPropertyNames())) {
+      if (!isCovered(key, scope) || TablePropertiesValidator.isDenied(key)) {
+        continue;
+      }
+      String value = tableProperties.getProperty(key);
+      if (value == null) {
+        continue;
+      }
+      String trimmedKey = key.trim();
+      if (scope == Scope.READ) {
+        if (effective == null) {
+          effective = new Configuration(conf);
+        }
+        effective.set(trimmedKey, value);
+      } else {
+        Configuration current = effective == null ? conf : effective;
+        if (current.get(trimmedKey) == null) {
+          if (effective == null) {
+            effective = new Configuration(conf);
+          }
+          effective.set(trimmedKey, value);
+        }
+      }
+    }
+    return compute(effective == null ? conf : effective, scope);
+  }
+
   private static void update(MessageDigest digest, String s) {
     byte[] bytes = (s == null ? "" : s).getBytes(StandardCharsets.UTF_8);
     digest.update(String.valueOf(bytes.length).getBytes(StandardCharsets.UTF_8));
@@ -140,12 +291,12 @@ public final class CredentialsDigest {
   }
 
   /**
-   * Throws if the job configuration's covered settings don't match the given digest recorded at
-   * compile time.
+   * Throws if the job configuration's covered settings for {@code scope} don't match the given
+   * digest recorded at compile time.
    */
-  public static void verify(Configuration jobConf, String expectedDigest) {
-    if (expectedDigest == null || !expectedDigest.equals(compute(jobConf))) {
-      throw new IllegalArgumentException(errorMessage(coveredSettings(jobConf).keySet()));
+  public static void verify(Configuration jobConf, String expectedDigest, Scope scope) {
+    if (expectedDigest == null || !expectedDigest.equals(compute(jobConf, scope))) {
+      throw new IllegalArgumentException(errorMessage(coveredSettings(jobConf, scope).keySet()));
     }
   }
 

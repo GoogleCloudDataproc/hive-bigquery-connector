@@ -27,6 +27,8 @@ import java.io.IOException;
 import java.io.ObjectInputStream;
 import java.io.Serializable;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Map;
 import org.apache.hadoop.io.Text;
 import org.apache.hadoop.mapred.JobConf;
@@ -37,6 +39,7 @@ import org.apache.hive.hcatalog.mapreduce.InputJobInfo;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /** Tests the input format checks on Hive 3, which rely on job secrets. */
 public class StorageHandlerCheckJobSecretsTest {
@@ -80,7 +83,12 @@ public class StorageHandlerCheckJobSecretsTest {
     compileTimeConf.set("fs.gs.auth.type", "APPLICATION_DEFAULT");
     JobConf jobConf = new JobConf(compileTimeConf);
     jobConf.set("storage_handler", StorageHandlerCheck.STORAGE_HANDLER_CLASS);
-    jobConf.set(CredentialsDigest.DIGEST_KEY, CredentialsDigest.compute(compileTimeConf));
+    jobConf.set(
+        CredentialsDigest.READ_DIGEST_KEY,
+        CredentialsDigest.compute(compileTimeConf, CredentialsDigest.Scope.READ));
+    jobConf.set(
+        CredentialsDigest.DIGEST_KEY,
+        CredentialsDigest.compute(compileTimeConf, CredentialsDigest.Scope.WRITE));
     jobConf.set("bq.connector.split.claim", "true");
     return jobConf;
   }
@@ -147,7 +155,12 @@ public class StorageHandlerCheckJobSecretsTest {
     addJobSecrets(jobConf, StorageHandlerCheck.createReadJobSecrets(compileTimeConf));
     jobConf.set("bq.access.token.provider.fqcn", "com.example.DoesNotExist");
     // A digest in the job properties that matches doesn't count
-    jobConf.set(CredentialsDigest.DIGEST_KEY, CredentialsDigest.compute(jobConf));
+    jobConf.set(
+        CredentialsDigest.READ_DIGEST_KEY,
+        CredentialsDigest.compute(jobConf, CredentialsDigest.Scope.READ));
+    jobConf.set(
+        CredentialsDigest.DIGEST_KEY,
+        CredentialsDigest.compute(jobConf, CredentialsDigest.Scope.WRITE));
     IllegalArgumentException e =
         assertThrows(
             IllegalArgumentException.class,
@@ -282,5 +295,40 @@ public class StorageHandlerCheckJobSecretsTest {
     assertFalse(
         NestedPartitionGadget.deserialized,
         "getRecordReader must not deserialize mapreduce.lib.hcat.job.info");
+  }
+
+  /**
+   * On MapReduce, BigQueryInputSplit must not call Utilities.getMapWork(jobConf), which
+   * Kryo-deserializes hive.exec.plan from the shared JobConf (where another table could inject it).
+   */
+  @Test
+  public void testCreateSplitsOnMrDoesNotDeserializeExecPlan(@TempDir Path tempDir)
+      throws Exception {
+    Path bogusPlan = tempDir.resolve("map.xml");
+    Files.write(bogusPlan, "not-a-valid-kryo-plan".getBytes(StandardCharsets.UTF_8));
+
+    JobConf jobConf = new JobConf(false);
+    jobConf.set("fs.defaultFS", "file:///");
+    jobConf.set("bq.access.token", "fake-test-token");
+    jobConf.set("columns", "number,text");
+    jobConf.set("hive.execution.engine", "mr");
+    jobConf.set("has.map.work", "true");
+    jobConf.set("hive.exec.plan", tempDir.toUri().toString());
+    jobConf.set("mapreduce.input.fileinputformat.inputdir", "/tmp/table_dir");
+    // Leave bq.table unset so createSplitsFromBigQueryReadStreams fails offline on
+    // opts.getTableId() right after column selection, without making any network call.
+    Throwable thrown =
+        assertThrows(
+            Throwable.class,
+            () -> BigQueryInputSplit.createSplitsFromBigQueryReadStreams(jobConf, 1));
+    for (Throwable t = thrown; t != null; t = t.getCause()) {
+      for (StackTraceElement frame : t.getStackTrace()) {
+        assertFalse(
+            frame.getMethodName().equals("getMapWork")
+                || frame.getMethodName().equals("getMRColumnProjections"),
+            "BigQueryInputSplit must not call Utilities.getMapWork, stack had: " + frame);
+      }
+    }
+    assertEquals(NullPointerException.class, thrown.getClass(), "Expected NPE on unset bq.table");
   }
 }

@@ -58,7 +58,9 @@ public class BigQueryOutputCommitterTest {
     TableDesc bigQueryTable = new TableDesc();
     bigQueryTable.setProperties(bigQueryTableProperties);
     Map<String, String> jobProperties = new HashMap<>();
-    jobProperties.put(CredentialsDigest.DIGEST_KEY, CredentialsDigest.compute(sessionConf));
+    jobProperties.put(
+        CredentialsDigest.DIGEST_KEY,
+        CredentialsDigest.compute(sessionConf, CredentialsDigest.Scope.WRITE));
     bigQueryTable.setJobProperties(jobProperties);
 
     Properties otherTableProperties = new Properties();

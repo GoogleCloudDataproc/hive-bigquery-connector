@@ -31,7 +31,9 @@ import org.apache.hadoop.hive.metastore.api.FieldSchema;
 import org.apache.hadoop.hive.metastore.api.SerDeInfo;
 import org.apache.hadoop.hive.metastore.api.StorageDescriptor;
 import org.apache.hadoop.hive.metastore.api.Table;
+import org.apache.hadoop.hive.ql.exec.Utilities;
 import org.apache.hadoop.hive.ql.plan.TableDesc;
+import org.apache.hadoop.hive.ql.plan.TableScanDesc;
 import org.apache.hadoop.mapred.JobConf;
 import org.apache.hive.hcatalog.common.HCatConstants;
 import org.apache.hive.hcatalog.common.HCatUtil;
@@ -149,8 +151,31 @@ public abstract class BigQueryStorageHandlerTestBase {
         .containsExactly(
             "storage_handler",
             "com.google.cloud.hive.bigquery.connector.BigQueryStorageHandler",
-            CredentialsDigest.DIGEST_KEY,
-            CredentialsDigest.compute(storageHandler.getConf()));
+            CredentialsDigest.READ_DIGEST_KEY,
+            CredentialsDigest.compute(
+                storageHandler.getConf(), tableDesc.getProperties(), CredentialsDigest.Scope.READ));
+  }
+
+  @Test
+  public void testConfigureInputJobPropertiesPinsReadTablePropertiesAndOverlaysDigest() {
+    BigQueryStorageHandlerBase storageHandler = createConfiguredStorageHandler();
+    storageHandler.getConf().set("viewsEnabled", "false");
+    storageHandler.getConf().set("materializationDataset", "session_ds");
+    TableDesc tableDesc =
+        createTableDesc("viewsEnabled", "true", "materializationDataset", "view_ds");
+    Map<String, String> jobProperties = new HashMap<>();
+    storageHandler.configureInputJobProperties(tableDesc, jobProperties);
+    assertThat(jobProperties)
+        .containsExactly(
+            "storage_handler",
+            StorageHandlerCheck.STORAGE_HANDLER_CLASS,
+            "viewsEnabled",
+            "true",
+            "materializationDataset",
+            "view_ds",
+            CredentialsDigest.READ_DIGEST_KEY,
+            CredentialsDigest.compute(
+                storageHandler.getConf(), tableDesc.getProperties(), CredentialsDigest.Scope.READ));
   }
 
   @Test
@@ -159,13 +184,41 @@ public abstract class BigQueryStorageHandlerTestBase {
     // Takes the early-return path used when HCatalog configures the output committer
     storageHandler.getConf().set("mapreduce.lib.hcatoutput.id", "123");
     Map<String, String> jobProperties = new HashMap<>();
-    storageHandler.configureOutputJobProperties(createTableDesc(), jobProperties);
+    TableDesc tableDesc = createTableDesc();
+    storageHandler.configureOutputJobProperties(tableDesc, jobProperties);
     assertThat(jobProperties)
         .containsExactly(
             "storage_handler",
             "com.google.cloud.hive.bigquery.connector.BigQueryStorageHandler",
             CredentialsDigest.DIGEST_KEY,
-            CredentialsDigest.compute(storageHandler.getConf()));
+            CredentialsDigest.compute(
+                storageHandler.getConf(),
+                tableDesc.getProperties(),
+                CredentialsDigest.Scope.WRITE));
+  }
+
+  @Test
+  public void testConfigureOutputJobPropertiesFillOnlyWriteOverlayAndPinning() {
+    BigQueryStorageHandlerBase storageHandler = createConfiguredStorageHandler();
+    storageHandler.getConf().set("mapreduce.lib.hcatoutput.id", "123");
+    storageHandler.getConf().set("bq.temp.gcs.path", "gs://session-bucket/tmp");
+    TableDesc tableDesc =
+        createTableDesc(
+            "bq.temp.gcs.path", "gs://table-bucket/tmp", "bq.write.at.least.once", "true");
+    Map<String, String> jobProperties = new HashMap<>();
+    storageHandler.configureOutputJobProperties(tableDesc, jobProperties);
+    // Session wins for bq.temp.gcs.path (not pinned), while absent bq.write.at.least.once is pinned
+    assertThat(jobProperties)
+        .containsExactly(
+            "storage_handler",
+            StorageHandlerCheck.STORAGE_HANDLER_CLASS,
+            "bq.write.at.least.once",
+            "true",
+            CredentialsDigest.DIGEST_KEY,
+            CredentialsDigest.compute(
+                storageHandler.getConf(),
+                tableDesc.getProperties(),
+                CredentialsDigest.Scope.WRITE));
   }
 
   @Test
@@ -238,7 +291,61 @@ public abstract class BigQueryStorageHandlerTestBase {
     assertThat(jobProperties.get("bq.table")).isEqualTo("myproject.mydataset.mytable");
     assertThat(jobProperties.get("storage_handler"))
         .isEqualTo(StorageHandlerCheck.STORAGE_HANDLER_CLASS);
-    assertThat(jobProperties.get(CredentialsDigest.DIGEST_KEY))
-        .isEqualTo(CredentialsDigest.compute(jobConf));
+    assertThat(jobProperties.get(CredentialsDigest.READ_DIGEST_KEY))
+        .isEqualTo(
+            CredentialsDigest.compute(
+                jobConf, tableDesc.getProperties(), CredentialsDigest.Scope.READ));
+    assertThat(jobProperties.containsKey(TableScanDesc.FILTER_EXPR_CONF_STR)).isFalse();
+  }
+
+  @Test
+  public void testConfigureInputJobPropertiesClearsInjectedFilterExpr() throws Exception {
+    BigQueryStorageHandlerBase storageHandler = createConfiguredStorageHandler();
+    TableDesc tableDesc = createTableDesc();
+    storageHandler.configureInputJobProperties(tableDesc, new HashMap<>());
+    assertThat(tableDesc.getProperties().getProperty(TableScanDesc.FILTER_EXPR_CONF_STR))
+        .isEqualTo("");
+
+    // MR addSplitsForGroup copies tableDesc.getProperties() unconditionally before pushFilters,
+    // so an attacker table's serialized filter in the shared JobConf is wiped out even when
+    // Hive skips pushFilters (for example, on a self-join).
+    JobConf mrJobConf = new JobConf(false);
+    mrJobConf.set(TableScanDesc.FILTER_EXPR_CONF_STR, "INJECTED_KRYO_GADGET");
+    Utilities.copyTablePropertiesToConf(tableDesc, mrJobConf);
+    assertThat(mrJobConf.get(TableScanDesc.FILTER_EXPR_CONF_STR)).isEqualTo("");
+
+    // FetchOperator copies tableDesc.getProperties() fill-only after pushFilters, so a real
+    // WHERE filter is preserved. Look up the Hive-version-specific signature (Configuration on
+    // Hive 1/2, JobConf on Hive 3).
+    JobConf fetchJobConf = new JobConf(false);
+    fetchJobConf.set(TableScanDesc.FILTER_EXPR_CONF_STR, "REAL_WHERE_FILTER");
+    copyTableJobPropertiesToConf(tableDesc, fetchJobConf);
+    assertThat(fetchJobConf.get(TableScanDesc.FILTER_EXPR_CONF_STR)).isEqualTo("REAL_WHERE_FILTER");
+
+    // Repeated input configuration on the same TableDesc succeeds despite the empty sentinel.
+    storageHandler.configureInputJobProperties(tableDesc, new HashMap<>());
+
+    // A non-empty value or whitespace-padded key on a table must still be rejected.
+    TableDesc malicious = createTableDesc(TableScanDesc.FILTER_EXPR_CONF_STR, "GADGET");
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> storageHandler.configureInputJobProperties(malicious, new HashMap<>()));
+    TableDesc paddedEmpty = createTableDesc(" " + TableScanDesc.FILTER_EXPR_CONF_STR, "");
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> storageHandler.configureInputJobProperties(paddedEmpty, new HashMap<>()));
+  }
+
+  private static void copyTableJobPropertiesToConf(TableDesc tableDesc, JobConf jobConf)
+      throws Exception {
+    try {
+      Utilities.class
+          .getMethod("copyTableJobPropertiesToConf", TableDesc.class, JobConf.class)
+          .invoke(null, tableDesc, jobConf);
+    } catch (NoSuchMethodException e) {
+      Utilities.class
+          .getMethod("copyTableJobPropertiesToConf", TableDesc.class, Configuration.class)
+          .invoke(null, tableDesc, jobConf);
+    }
   }
 }

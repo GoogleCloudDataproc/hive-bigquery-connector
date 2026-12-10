@@ -52,6 +52,8 @@ public final class TablePropertiesValidator {
           // google.cloud.auth.service.account.json.keyfile, and the GCS connector's legacy
           // google.cloud.* names for the same kinds of settings
           "google.cloud.",
+          // Hadoop credential providers, auth, and security managers
+          "hadoop.security.",
           // Location of the connector's work files (job details), and its file system scheme
           "bq.work.dir.",
           // Local files that Hadoop loads into the job's credentials (job secrets)
@@ -59,7 +61,13 @@ public final class TablePropertiesValidator {
           // HCatalog job info objects (Java-serialized) and other HCatalog job settings
           HCatConstants.HCAT_KEY_BASE,
           // Internal test hooks
-          "hive.bq.connector.");
+          "hive.bq.connector.",
+          // Serialized Kryo filter expressions and objects
+          "hive.io.filter.",
+          // Hive authorization and authentication managers
+          "hive.security.",
+          // Jars, files, and archives added to task classpaths
+          "hive.added.");
 
   static final ImmutableSet<String> DENIED_KEYS =
       ImmutableSet.of(
@@ -69,9 +77,37 @@ public final class TablePropertiesValidator {
           HiveBigQueryConfig.QUERY_ID,
           HCatalogUtils.HCAT_OUTPUT_SCHEMA,
           CredentialsDigest.DIGEST_KEY,
+          CredentialsDigest.READ_DIGEST_KEY,
           CredentialsDigest.SPLIT_CLAIM_KEY,
-          // Hadoop credential providers, which can hold secrets that other settings refer to
-          "hadoop.security.credential.provider.path");
+          CredentialsDigest.SPLIT_DIGEST_KEY,
+          // Query plan, deserialization, code/JAR loading, hooks, committers, and work-dir paths
+          "hive.exec.plan",
+          "hive.rpc.query.plan",
+          "has.map.work",
+          "has.reduce.work",
+          "sarg.pushdown",
+          "hive.aux.jars.path",
+          "hive.reloadable.aux.jars.path",
+          "hive.jar.path",
+          "hive.jar.directory",
+          "hive.exec.pre.hooks",
+          "hive.exec.post.hooks",
+          "hive.exec.failure.hooks",
+          "hive.exec.driver.run.hooks",
+          "hive.query.lifetime.hooks",
+          "hive.semantic.analyzer.hook",
+          "hive.io.exception.handlers",
+          "hive.execution.engine",
+          "mapred.output.committer.class",
+          "mapreduce.outputcommitter.class",
+          "hive.tez.mapreduce.output.committer.class",
+          "hadoop.tmp.dir",
+          "hive.query.id",
+          "pig.script.id",
+          "pig.job.submitted.timestamp",
+          "mapreduce.workflow.id",
+          "io.serializations",
+          "io.compression.codecs");
 
   private static final Pattern SAFE_TABLE_NAME =
       Pattern.compile("^[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)?$");

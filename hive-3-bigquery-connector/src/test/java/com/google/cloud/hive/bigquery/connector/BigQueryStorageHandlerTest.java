@@ -58,14 +58,20 @@ public class BigQueryStorageHandlerTest extends BigQueryStorageHandlerTestBase {
   public void testConfigureInputJobCredentialsRecordsSecrets() {
     JobConf jobConf = new JobConf(false);
     jobConf.set("fs.gs.auth.type", "APPLICATION_DEFAULT");
+    TableDesc tableDesc = tableDesc("viewsEnabled", "true", "materializationDataset", "view_ds");
     Map<String, String> jobSecrets = new HashMap<>();
-    handlerWithJobConf(jobConf).configureInputJobCredentials(tableDesc(), jobSecrets);
+    BigQueryStorageHandler handler = handlerWithJobConf(jobConf);
+    // Hive 3 calls configureInputJobProperties (which clears FILTER_EXPR_CONF_STR to "") before
+    // configureInputJobCredentials on the same TableDesc.
+    handler.configureInputJobProperties(tableDesc, new HashMap<>());
+    handler.configureInputJobCredentials(tableDesc, jobSecrets);
     assertThat(jobSecrets)
         .containsExactly(
             "bq.connector.split.claim",
             "true",
-            "bq.connector.credentials.digest",
-            CredentialsDigest.compute(jobConf));
+            "bq.connector.read.digest",
+            CredentialsDigest.compute(
+                jobConf, tableDesc.getProperties(), CredentialsDigest.Scope.READ));
   }
 
   @Test
@@ -95,9 +101,10 @@ public class BigQueryStorageHandlerTest extends BigQueryStorageHandlerTestBase {
     handlerWithJobConf(jobConf).configureInputJobProperties(tableDesc, new HashMap<>());
     assertThat(new String(secret(jobConf, "bq.connector.split.claim"), StandardCharsets.UTF_8))
         .isEqualTo("true");
-    assertThat(
-            new String(secret(jobConf, "bq.connector.credentials.digest"), StandardCharsets.UTF_8))
-        .isEqualTo(CredentialsDigest.compute(jobConf));
+    assertThat(new String(secret(jobConf, "bq.connector.read.digest"), StandardCharsets.UTF_8))
+        .isEqualTo(
+            CredentialsDigest.compute(
+                jobConf, tableDesc.getProperties(), CredentialsDigest.Scope.READ));
   }
 
   @Test
@@ -105,7 +112,7 @@ public class BigQueryStorageHandlerTest extends BigQueryStorageHandlerTestBase {
     JobConf jobConf = new JobConf(false);
     handlerWithJobConf(jobConf).configureInputJobProperties(tableDesc(), new HashMap<>());
     assertThat(secret(jobConf, "bq.connector.split.claim")).isNull();
-    assertThat(secret(jobConf, "bq.connector.credentials.digest")).isNull();
+    assertThat(secret(jobConf, "bq.connector.read.digest")).isNull();
   }
 
   @Test

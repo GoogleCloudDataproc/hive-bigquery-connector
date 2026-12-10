@@ -186,28 +186,7 @@ public class BigQueryInputSplit extends HiveInputSplit implements Writable {
     columnNames.replaceAll(String::toLowerCase);
 
     // Figure out which columns to select from the table
-    Set<String> selectedFields;
-    String engine = HiveConf.getVar(jobConf, HiveConf.ConfVars.HIVE_EXECUTION_ENGINE);
-    if (engine.equals("mr") && HiveUtils.isMRJob(jobConf)) {
-      // To-Do: a workaround for HIVE-27115, remove when fix available.
-      List<String> neededFields = getMRColumnProjections(jobConf);
-      selectedFields =
-          neededFields.isEmpty() ? new HashSet<>(columnNames) : new HashSet<>(neededFields);
-    } else {
-      selectedFields = new HashSet<>(Arrays.asList(HiveUtils.getReadColumnNames(jobConf)));
-    }
-
-    // Fix the BigQuery pseudo columns, if present, as Hive uses lowercase column names
-    // whereas BigQuery expects the uppercase names.
-    boolean found =
-        selectedFields.remove(HiveBigQueryConfig.PARTITION_TIME_PSEUDO_COLUMN.toLowerCase());
-    if (found) {
-      selectedFields.add(HiveBigQueryConfig.PARTITION_TIME_PSEUDO_COLUMN);
-    }
-    found = selectedFields.remove(HiveBigQueryConfig.PARTITION_DATE_PSEUDO_COLUMN.toLowerCase());
-    if (found) {
-      selectedFields.add(HiveBigQueryConfig.PARTITION_DATE_PSEUDO_COLUMN);
-    }
+    Set<String> selectedFields = getSelectedFields(jobConf, columnNames);
 
     LOG.info(
         String.format(
@@ -218,18 +197,7 @@ public class BigQueryInputSplit extends HiveInputSplit implements Writable {
             opts.getTableId().getTable()));
 
     // If possible, translate filters to be compatible with BigQuery
-    String serializedFilterExpr = jobConf.get(TableScanDesc.FILTER_EXPR_CONF_STR);
-    ExprNodeGenericFuncDesc filterExpr;
-    Optional<String> filter = Optional.empty();
-    if (serializedFilterExpr != null) {
-      filterExpr = HiveCompat.getInstance().deserializeExpression(serializedFilterExpr);
-      LOG.info("filter expression: {}", filterExpr);
-      ExprNodeGenericFuncDesc translatedFilterExpr =
-          (ExprNodeGenericFuncDesc) BigQueryFilters.translateFilters(filterExpr, jobConf);
-      if (translatedFilterExpr != null) {
-        filter = Optional.of(translatedFilterExpr.getExprString());
-      }
-    }
+    Optional<String> filter = translateFilter(jobConf);
 
     LOG.info(
         "Create readSession for {}, selectedFields={}, filter={}",
@@ -303,27 +271,48 @@ public class BigQueryInputSplit extends HiveInputSplit implements Writable {
     return hiveSplitSize;
   }
 
-  // This is a workaround for HIVE-27115, used in MR mode.
-  private static List<String> getMRColumnProjections(JobConf jobConf) {
-    String inputDir = jobConf.get("mapreduce.input.fileinputformat.inputdir");
-    MapWork mapWork = org.apache.hadoop.hive.ql.exec.Utilities.getMapWork(jobConf);
-    if (mapWork == null
-        || mapWork.getPathToAliases() == null
-        || mapWork.getPathToAliases().isEmpty()) {
-      return Collections.emptyList();
+  static Set<String> getSelectedFields(JobConf jobConf, List<String> columnNames) {
+    Set<String> selectedFields;
+    String engine = HiveConf.getVar(jobConf, HiveConf.ConfVars.HIVE_EXECUTION_ENGINE);
+    if (engine.equals("mr") && HiveUtils.isMRJob(jobConf)) {
+      // Workaround for HIVE-27115: on MapReduce, HiveInputFormat overwrites
+      // hive.io.file.readcolumn.names/ids with the next table's columns before computing splits
+      // for the current table. Select all columns rather than calling Utilities.getMapWork(jobConf)
+      // (which deserializes hive.exec.plan via Kryo from the shared JobConf). This trades away
+      // BigQuery column pruning for MapReduce jobs; Tez, FetchTask, and HCatalog still prune.
+      selectedFields = new HashSet<>(columnNames);
+    } else {
+      selectedFields = new HashSet<>(Arrays.asList(HiveUtils.getReadColumnNames(jobConf)));
     }
-    List<String> aliases = mapWork.getPathToAliases().get(new Path(inputDir));
-    if (aliases == null) {
-      // Another try in case we're using Hive 1.x.x, where `MapWork.getPathToAliases()` is a map of
-      // Strings instead of a map of Paths.
-      aliases = mapWork.getPathToAliases().get(inputDir);
+
+    // Fix the BigQuery pseudo columns, if present, as Hive uses lowercase column names
+    // whereas BigQuery expects the uppercase names.
+    boolean found =
+        selectedFields.remove(HiveBigQueryConfig.PARTITION_TIME_PSEUDO_COLUMN.toLowerCase());
+    if (found) {
+      selectedFields.add(HiveBigQueryConfig.PARTITION_TIME_PSEUDO_COLUMN);
     }
-    if (aliases == null) {
-      return Collections.emptyList();
+    found = selectedFields.remove(HiveBigQueryConfig.PARTITION_DATE_PSEUDO_COLUMN.toLowerCase());
+    if (found) {
+      selectedFields.add(HiveBigQueryConfig.PARTITION_DATE_PSEUDO_COLUMN);
     }
-    String alias = aliases.get(0);
-    TableScanDesc tableScanDesc = (TableScanDesc) mapWork.getAliasToWork().get(alias).getConf();
-    return tableScanDesc.getNeededColumns();
+    return selectedFields;
+  }
+
+  static Optional<String> translateFilter(JobConf jobConf) {
+    String serializedFilterExpr = jobConf.get(TableScanDesc.FILTER_EXPR_CONF_STR);
+    if (serializedFilterExpr == null || serializedFilterExpr.isEmpty()) {
+      return Optional.empty();
+    }
+    ExprNodeGenericFuncDesc filterExpr =
+        HiveCompat.getInstance().deserializeExpression(serializedFilterExpr);
+    LOG.info("filter expression: {}", filterExpr);
+    ExprNodeGenericFuncDesc translatedFilterExpr =
+        (ExprNodeGenericFuncDesc) BigQueryFilters.translateFilters(filterExpr, jobConf);
+    if (translatedFilterExpr != null) {
+      return Optional.of(translatedFilterExpr.getExprString());
+    }
+    return Optional.empty();
   }
 
   // Use reflection to avoid depending on un-shaded Guava ImmutableSet from

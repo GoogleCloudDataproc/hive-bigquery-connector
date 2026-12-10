@@ -132,29 +132,29 @@ public final class StorageHandlerCheck {
     } else {
       check(jobConf);
       jobConf.unset(STORAGE_HANDLER_KEY);
-      checkWriteCredentialsDigest(jobConf);
+      checkReadCredentialsDigest(jobConf);
     }
   }
 
   /**
-   * Throws unless the job configuration's credential settings match the digest recorded at compile
-   * time for the table being read: in the job secrets on Hive 3 (which a table property can't set),
-   * or in the job properties otherwise.
+   * Throws unless the job configuration's read-scoped settings (credentials and view
+   * materialization) match the digest recorded at compile time for the table being read: in the job
+   * secrets on Hive 3 (which a table property can't set), or in the job properties otherwise.
    *
    * <p>Tasks only read splits computed by {@link #checkAndClaimSplitConf}, so the credentials file
    * check isn't repeated here (on MapReduce, {@code mapreduce.job.credentials.binary} legitimately
    * differs from a YARN task's own {@code HADOOP_TOKEN_FILE_LOCATION}).
    */
   public static void checkReadCredentialsDigest(JobConf jobConf) {
-    if (!usesJobSecrets()) {
-      checkWriteCredentialsDigest(jobConf);
-      return;
-    }
-    String expected = getSecret(jobConf, CredentialsDigest.DIGEST_KEY);
+    String expected =
+        usesJobSecrets()
+            ? getSecret(jobConf, CredentialsDigest.READ_DIGEST_KEY)
+            // getRaw: the recorded value must not go through ${...} expansion
+            : jobConf.getRaw(CredentialsDigest.READ_DIGEST_KEY);
     if (expected == null) {
       throw new IllegalArgumentException(errorMessage());
     }
-    CredentialsDigest.verify(jobConf, expected);
+    CredentialsDigest.verify(jobConf, expected, CredentialsDigest.Scope.READ);
   }
 
   static final String CREDENTIALS_JSON_KEY = "mapreduce.job.credentials.json";
@@ -187,10 +187,10 @@ public final class StorageHandlerCheck {
   }
 
   /**
-   * Throws unless the job configuration's credential settings match the digest the storage handler
-   * recorded as a job property of the output table at compile time (and, on Hive 1 and 2, of the
-   * table being read). A missing digest means the storage handler wasn't called for the table, so
-   * it gets the same error as a missing storage handler.
+   * Throws unless the job configuration's write-scoped settings (credentials and staging/write
+   * options) match the digest the storage handler recorded as a job property of the output table at
+   * compile time. A missing digest means the storage handler wasn't called for the table, so it
+   * gets the same error as a missing storage handler.
    */
   public static void checkWriteCredentialsDigest(Configuration jobConf) {
     // getRaw: the recorded value must not go through ${...} expansion
@@ -198,14 +198,25 @@ public final class StorageHandlerCheck {
     if (expected == null) {
       throw new IllegalArgumentException(errorMessage());
     }
-    CredentialsDigest.verify(jobConf, expected);
+    CredentialsDigest.verify(jobConf, expected, CredentialsDigest.Scope.WRITE);
   }
 
   /** Returns the job secrets that the storage handler records for a table being read. */
   public static Map<String, String> createReadJobSecrets(Configuration compileTimeConf) {
+    return createReadJobSecrets(compileTimeConf, null);
+  }
+
+  /**
+   * Returns the job secrets that the storage handler records for a table being read, overlaying the
+   * table's own covered, non-denied read properties onto {@code compileTimeConf}.
+   */
+  public static Map<String, String> createReadJobSecrets(
+      Configuration compileTimeConf, Properties tableProperties) {
     Map<String, String> secrets = new HashMap<>();
     secrets.put(CredentialsDigest.SPLIT_CLAIM_KEY, "true");
-    secrets.put(CredentialsDigest.DIGEST_KEY, CredentialsDigest.compute(compileTimeConf));
+    secrets.put(
+        CredentialsDigest.READ_DIGEST_KEY,
+        CredentialsDigest.compute(compileTimeConf, tableProperties, CredentialsDigest.Scope.READ));
     return secrets;
   }
 
