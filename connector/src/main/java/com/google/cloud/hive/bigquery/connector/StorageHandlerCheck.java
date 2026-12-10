@@ -220,7 +220,7 @@ public final class StorageHandlerCheck {
 
   public static String errorMessage() {
     return String.format(
-        "The BigQuery connector's input format, output format, and SerDe can only be used by tables"
+        "The BigQuery connector's input format and output format can only be used by tables"
             + " created with STORED BY '%s'. Recreate the table with that clause.",
         BigQueryStorageHandler.class.getName());
   }

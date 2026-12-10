@@ -257,7 +257,7 @@ public class TablePropertiesSecurityIntegrationTests extends IntegrationTestsBas
   private static final String NATIVE_TABLE_NAME = "native_test";
 
   private static final String STORAGE_HANDLER_REQUIRED =
-      "The BigQuery connector's input format, output format, and SerDe can only be used by tables"
+      "The BigQuery connector's input format and output format can only be used by tables"
           + " created with STORED BY"
           + " 'com.google.cloud.hive.bigquery.connector.BigQueryStorageHandler'. Recreate the table"
           + " with that clause.";

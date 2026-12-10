@@ -158,6 +158,21 @@ public class BigQueryMetaHookTest {
   }
 
   @Test
+  public void testPreAlterTableRejectsDeniedSerDePropertyWhenOpTypeIsNull() {
+    // A direct metastore client call without ALTER_TABLE_OPERATION_TYPE can rewrite SerDe params.
+    BigQueryMetaHook hook = new BigQueryMetaHook(new Configuration());
+    MetaException e =
+        assertThrows(
+            MetaException.class,
+            () ->
+                hook.preAlterTable(createTable(new HashMap<>(), params("bq.access.token")), null));
+    assertTrue(
+        e.getMessage().startsWith("Table properties [bq.access.token] are not allowed"),
+        e.getMessage());
+    assertFalse(e.getMessage().contains(SECRET));
+  }
+
+  @Test
   public void testPreAlterTableKeepsHiveRuleForNonNativeTables() {
     BigQueryMetaHook hook = new BigQueryMetaHook(new Configuration());
     MetaException e =

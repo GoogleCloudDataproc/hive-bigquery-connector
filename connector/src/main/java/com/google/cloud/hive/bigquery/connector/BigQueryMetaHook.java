@@ -358,10 +358,16 @@ public class BigQueryMetaHook extends DefaultHiveMetaHook {
       // owners of existing tables can remove them one at a time.
       return;
     }
-    // Only table parameters are checked: the operations allowed above can't change SerDe
-    // parameters, and checking them would stop a table with denied SerDe parameters from being
-    // marked EXTERNAL before it is dropped and recreated.
-    SortedSet<String> deniedKeys = TablePropertiesValidator.findDeniedKeys(table.getParameters());
+    // ADDPROPS can't change SerDe parameters, and checking them there would stop a managed table
+    // with denied SerDe parameters from being marked EXTERNAL before it is dropped and recreated.
+    // When alterOpType is absent (e.g. a direct metastore client call that can rewrite the full
+    // StorageDescriptor), validate SerDe parameters too.
+    Map<String, String> serdeParams =
+        alterOpType == null && table.getSd() != null && table.getSd().getSerdeInfo() != null
+            ? table.getSd().getSerdeInfo().getParameters()
+            : null;
+    SortedSet<String> deniedKeys =
+        TablePropertiesValidator.findDeniedKeys(table.getParameters(), serdeParams);
     if (!deniedKeys.isEmpty()) {
       throw new MetaException(TablePropertiesValidator.createOrAlterErrorMessage(deniedKeys));
     }

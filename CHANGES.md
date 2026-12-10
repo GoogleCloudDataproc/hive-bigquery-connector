@@ -12,8 +12,20 @@
   for `SERDEPROPERTIES`. Set these options in the cluster configuration instead. See the "Security"
   section of the README for the full list of keys.
 * Table and SerDe properties can no longer set `bq.work.dir.*`, `fs.*`, `google.cloud.*`,
-  `mapreduce.job.credentials.*`, or `hadoop.security.credential.provider.path`. Set the connector's
-  work directory and GCS connector options in the cluster configuration instead.
+  `hadoop.security.*`, `mapreduce.job.credentials.*`, `hive.io.filter.*`, `hive.security.*`,
+  `hive.added.*`, or Hive/Hadoop plan, hook, committer, serialization, and work-directory path keys.
+  Set the connector's work directory and GCS connector options in the cluster configuration instead.
+* Security fix: block Kryo deserialization via `hive.io.filter.*` table properties (including
+  cross-table self-join filter smuggling) and remove `Utilities.getMapWork` plan deserialization in
+  `BigQueryInputSplit`. Because HIVE-27115 makes `hive.io.file.readcolumn.names` unreliable across
+  multi-table MapReduce map works, MapReduce jobs now select all columns of the BigQuery table
+  (fetch tasks and Tez still prune columns).
+* Security fix: extend the compile-time configuration digest to cover `hive.bq.connector.*`, view
+  materialization keys on reads, and write/staging keys on writes (while still allowing those keys
+  on the BigQuery table itself), validate query IDs, table names, and work-directory paths against
+  path traversal, and check `StorageHandlerCheck` everywhere `JobDetails` is loaded.
+* Fix Kerberos MapReduce tasks that read BigQuery and write to GCS when
+  `mapreduce.job.credentials.binary` differs from the task's `HADOOP_TOKEN_FILE_LOCATION`.
 * The connector no longer sets the GCS connector's `fs.gs.auth.*` properties on the HiveServer2
   session configuration, only on its own jobs' configurations, so other GCS tables queried in the
   same session keep their own credentials.
