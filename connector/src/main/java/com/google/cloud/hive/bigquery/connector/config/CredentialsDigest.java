@@ -62,25 +62,13 @@ public final class CredentialsDigest {
           "bq.access.token",
           "bq.impersonation.",
           "bq.work.dir.",
-          "google.cloud.auth.",
-          "fs.gs.auth.",
-          "fs.gs.proxy.",
-          "google.cloud.proxy.",
-          "fs.gs.authorization.handler.",
-          "fs.gs.service.account.auth.",
-          "google.cloud.service.account.auth.");
+          // All GCS connector settings: credentials, endpoints, proxies, classes, encryption, ...
+          "fs.gs.",
+          "google.cloud.");
 
   /** Matched case-insensitively against whole configuration keys. */
   static final ImmutableSet<String> COVERED_KEYS =
-      ImmutableSet.of(
-          "fs.gs.storage.root.url",
-          "fs.gs.storage.service.path",
-          "fs.gs.token.server.url",
-          "google.cloud.token.server.url",
-          "fs.gs.delegation.token.binding",
-          "fs.gs.enable.service.account.auth",
-          "google.cloud.enable.service.account.auth",
-          "hadoop.security.credential.provider.path");
+      ImmutableSet.of("hadoop.security.credential.provider.path");
 
   /**
    * File system implementation classes, for example fs.gs.impl (but not fs.gs.impl.disable.cache).

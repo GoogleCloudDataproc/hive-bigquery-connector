@@ -68,6 +68,8 @@ public class TablePropertiesValidatorTest {
         "google.cloud.proxy.address",
         "google.cloud.token.server.url",
         "hadoop.security.credential.provider.path",
+        "mapreduce.job.credentials.json",
+        "mapreduce.job.credentials.binary",
         // Mixed case
         "BQ.Credentials.Key",
         "Bq.Access.Token",

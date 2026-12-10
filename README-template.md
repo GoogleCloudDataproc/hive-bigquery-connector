@@ -651,8 +651,9 @@ could otherwise choose the credentials used by everyone who queries it. Keys are
 case and leading or trailing whitespace:
 
 * Keys that start with `bq.credentials.`, `bq.access.token`, `bq.impersonation.`, `bq.work.dir.`,
-  `fs.`, `google.cloud.`, `mapreduce.lib.hcat`, or `hive.bq.connector.`. This covers the GCS
-  connector's credentials, endpoints, proxies, and file system classes.
+  `fs.`, `google.cloud.`, `mapreduce.lib.hcat`, `mapreduce.job.credentials.`, or
+  `hive.bq.connector.`. This covers the GCS connector's credentials, endpoints, proxies, and file
+  system classes, and files that Hadoop loads credentials from.
 * `hadoop.security.credential.provider.path`
 * The connector's internal keys `bq.output.tables`, `bq.create.tables`,
   `...this.is.an.output.job...`, `bq.connector.query.id`, `hcat.output.schema`,

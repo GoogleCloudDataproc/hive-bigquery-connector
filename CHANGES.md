@@ -11,9 +11,9 @@
   `ALTER TABLE ... UNSET TBLPROPERTIES` for table properties, or by dropping and recreating the table
   for `SERDEPROPERTIES`. Set these options in the cluster configuration instead. See the "Security"
   section of the README for the full list of keys.
-* Table and SerDe properties can no longer set `bq.work.dir.*`, `fs.*`, `google.cloud.*`, or
-  `hadoop.security.credential.provider.path`. Set the connector's work directory and GCS connector
-  options in the cluster configuration instead.
+* Table and SerDe properties can no longer set `bq.work.dir.*`, `fs.*`, `google.cloud.*`,
+  `mapreduce.job.credentials.*`, or `hadoop.security.credential.provider.path`. Set the connector's
+  work directory and GCS connector options in the cluster configuration instead.
 * The connector no longer sets the GCS connector's `fs.gs.auth.*` properties on the HiveServer2
   session configuration, only on its own jobs' configurations, so other GCS tables queried in the
   same session keep their own credentials.

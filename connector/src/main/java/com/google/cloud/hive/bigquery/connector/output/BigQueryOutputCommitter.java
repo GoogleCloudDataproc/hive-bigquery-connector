@@ -39,9 +39,10 @@ public class BigQueryOutputCommitter extends OutputCommitter {
   public static void commit(Configuration trustedConf, JobDetails jobDetails) throws IOException {
     // The job details' table properties come from the output table's descriptor.
     StorageHandlerCheck.check(jobDetails.getTableProperties());
-    // The committer runs with HiveServer2's configuration (Tez) or the MapReduce job's own
-    // configuration, neither of which table properties are copied into, so it's safe to let the
-    // GCS connector use the connector's credentials here (for example, to list and delete the
+    // The committer runs with HiveServer2's configuration (Tez), or with the MapReduce job's
+    // configuration after commitJob or abortJob checked its write digest (Hadoop's output spec
+    // check copies every output table's properties into it), so it's safe to let the GCS
+    // connector use the connector's credentials here (for example, to list and delete the
     // indirect write method's temporary files).
     Configuration conf = StorageHandlerCheck.trustedGcsConf(trustedConf);
     HiveBigQueryConfig opts = HiveBigQueryConfig.from(conf, jobDetails.getTableProperties());
@@ -64,6 +65,10 @@ public class BigQueryOutputCommitter extends OutputCommitter {
   @Override
   public void commitJob(JobContext jobContext) throws IOException {
     JobConf jobConf = jobContext.getJobConf();
+    // On MapReduce, Hadoop's output spec check copies the properties of every output table of the
+    // job (only for keys not set yet) into this configuration. Make sure no other table changed
+    // the settings the connector uses before reading the job details or using its credentials.
+    StorageHandlerCheck.checkWriteCredentialsDigest(jobConf);
     Set<String> outputTables = getOutputTables(jobConf);
     LOG.info("Committing job {} with output tables {}", jobContext.getJobID(), outputTables);
     for (String hmsDbTableName : outputTables) {
@@ -83,6 +88,18 @@ public class BigQueryOutputCommitter extends OutputCommitter {
   @Override
   public void abortJob(JobContext jobContext, int status) throws IOException {
     JobConf jobConf = jobContext.getJobConf();
+    // See commitJob. Without a matching digest, skip the cleanup that uses the connector's
+    // credentials rather than fail the abort.
+    try {
+      StorageHandlerCheck.checkWriteCredentialsDigest(jobConf);
+    } catch (IllegalArgumentException e) {
+      LOG.warn(
+          "Skipping the BigQuery connector's cleanup for job {}: {}",
+          jobContext.getJobID(),
+          e.getMessage());
+      super.abortJob(jobContext, status);
+      return;
+    }
     Set<String> outputTables = getOutputTables(jobConf);
     LOG.info("aborting job {} with output tables {}", jobContext.getJobID(), outputTables);
     for (String hmsDbTableName : outputTables) {

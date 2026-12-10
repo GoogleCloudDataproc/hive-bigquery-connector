@@ -66,6 +66,12 @@ public class CredentialsDigestTest {
         "fs.pwn.impl",
         "fs.AbstractFileSystem.gs.impl",
         "hadoop.security.credential.provider.path",
+        "fs.gs.impl.disable.cache",
+        "fs.gs.block.size",
+        "fs.gs.encryption.key",
+        "fs.gs.requester.pays.project.id",
+        "fs.gs.storage.http.headers.x",
+        "google.cloud.anything",
         "BQ.Access.Token"
       })
   public void testCoveredKeys(String key) {
@@ -78,9 +84,10 @@ public class CredentialsDigestTest {
         "bq.table",
         "bq.temp.gcs.path",
         "viewsEnabled",
-        "fs.gs.impl.disable.cache",
         "fs.defaultFS",
-        "fs.gs.block.size",
+        // Checked separately by StorageHandlerCheck (Hive sets the binary one after compile time)
+        "mapreduce.job.credentials.json",
+        "mapreduce.job.credentials.binary",
         "hive.execution.engine",
         // Set by the storage handler itself on job configurations, after compile time
         "fs.gs.auth.type",

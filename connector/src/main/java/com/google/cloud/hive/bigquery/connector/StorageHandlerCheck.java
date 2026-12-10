@@ -96,13 +96,48 @@ public final class StorageHandlerCheck {
    * input format of every table a map work reads, adding each table's properties and secrets in
    * turn and never removing any. Removing the claim makes sure a later table whose storage handler
    * wasn't called can't reuse this table's claim. The next BigQuery table adds it again.
+   *
+   * <p>Tasks only read splits computed here, so the credentials file check isn't repeated in
+   * getRecordReader (where mapreduce.job.credentials.binary legitimately differs from the task's
+   * own HADOOP_TOKEN_FILE_LOCATION).
    */
   public static void checkAndClaimSplitConf(JobConf jobConf) {
+    checkNoCredentialsFiles(jobConf);
     if (getSecret(jobConf, CredentialsDigest.SPLIT_CLAIM_KEY) == null) {
       throw new IllegalArgumentException(errorMessage());
     }
     jobConf.getCredentials().removeSecretKey(new Text(CredentialsDigest.SPLIT_CLAIM_KEY));
     checkReadCredentialsDigest(jobConf);
+  }
+
+  static final String CREDENTIALS_JSON_KEY = "mapreduce.job.credentials.json";
+  static final String CREDENTIALS_BINARY_KEY = "mapreduce.job.credentials.binary";
+
+  /**
+   * Returns true if the job configuration makes Hadoop load secrets from a file other than the one
+   * the cluster gave this process. Hadoop loads those files into the job's credentials when it
+   * submits a MapReduce job, before splits are computed, so a table property naming one could plant
+   * the storage handler's secrets. Hive itself only sets mapreduce.job.credentials.binary, to the
+   * HADOOP_TOKEN_FILE_LOCATION environment variable (MapReduce), or removes it (Tez).
+   */
+  static boolean hasUntrustedCredentialsFiles(Configuration conf) {
+    if (conf.get(CREDENTIALS_JSON_KEY) != null) {
+      return true;
+    }
+    String binary = conf.get(CREDENTIALS_BINARY_KEY);
+    return binary != null && !binary.equals(System.getenv("HADOOP_TOKEN_FILE_LOCATION"));
+  }
+
+  static void checkNoCredentialsFiles(Configuration conf) {
+    if (hasUntrustedCredentialsFiles(conf)) {
+      throw new IllegalArgumentException(credentialsFilesErrorMessage());
+    }
+  }
+
+  static String credentialsFilesErrorMessage() {
+    return "The job configuration sets mapreduce.job.credentials.json or an unexpected"
+        + " mapreduce.job.credentials.binary, which the BigQuery connector doesn't allow. Remove"
+        + " these properties from the tables in the query.";
   }
 
   /**
@@ -136,7 +171,9 @@ public final class StorageHandlerCheck {
    * compiled with.
    */
   public static void checkGcsAccessTokenProviderConf(Configuration conf) {
+    // Secrets planted from a credentials file can't be trusted, so fall back to the write digest.
     if (conf instanceof JobConf
+        && !hasUntrustedCredentialsFiles(conf)
         && getSecret((JobConf) conf, CredentialsDigest.DIGEST_KEY) != null) {
       checkReadCredentialsDigest((JobConf) conf);
     } else {
@@ -145,9 +182,9 @@ public final class StorageHandlerCheck {
   }
 
   /**
-   * Returns a copy of a trusted configuration (one that no table properties were copied into, such
-   * as HiveServer2's or a MapReduce job's own configuration in a committer) set up for the GCS
-   * connector to use the connector's credentials.
+   * Returns a copy of a trusted configuration set up for the GCS connector to use the connector's
+   * credentials: HiveServer2's configuration, or a MapReduce job's configuration whose write digest
+   * was checked (other output tables' properties can be copied into it).
    */
   public static Configuration trustedGcsConf(Configuration trustedConf) {
     Configuration gcsConf = new Configuration(trustedConf);

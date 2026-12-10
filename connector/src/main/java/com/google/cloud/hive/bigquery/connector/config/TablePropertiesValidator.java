@@ -47,6 +47,7 @@ public final class TablePropertiesValidator {
           "fs.",
           "google.cloud.", // GCS connector credentials, endpoints, and proxies
           "mapreduce.lib.hcat", // HCatalog job info (serialized Java objects)
+          "mapreduce.job.credentials.", // files Hadoop loads into the job's credentials
           "hive.bq.connector."); // connector test hooks
 
   /**

@@ -350,6 +350,7 @@ public class StorageHandlerCheckTest {
     jobConf.set("hive.query.id", "query123");
     jobConf.set("hadoop.tmp.dir", tempDir.getAbsolutePath());
     jobConf.set(HiveBigQueryConfig.OUTPUT_TABLES_KEY, "default.native_test|default.mytable");
+    jobConf.set(CredentialsDigest.DIGEST_KEY, CredentialsDigest.compute(jobConf));
     File nativeOutput = writeJobDetails(jobConf, tempDir, "default.native_test", false);
     File legitOutput = writeJobDetails(jobConf, tempDir, "default.mytable", true);
 
@@ -357,6 +358,107 @@ public class StorageHandlerCheckTest {
 
     assertTrue(nativeOutput.exists());
     assertFalse(legitOutput.exists());
+  }
+
+  /**
+   * Builds a MapReduce job's configuration the way Hive and Hadoop do for the job's committer:
+   * Hadoop's output spec check copies each output table's properties (only for keys not set yet)
+   * and job properties into the submitted configuration, which reaches the committer through
+   * job.xml.
+   */
+  private static JobConf committerJobConf(File tempDir, boolean withNativeOutputTable)
+      throws Exception {
+    JobConf job = new JobConf(false);
+    job.set("hive.query.id", "query123");
+    job.set("hadoop.tmp.dir", tempDir.getAbsolutePath());
+    job.set(HiveBigQueryConfig.OUTPUT_TABLES_KEY, "default.mytable");
+    job.set("bq.impersonation.service.account", "sa@example.iam.gserviceaccount.com");
+    // The storage handler records the digest of the compile-time configuration
+    Properties bqTableProperties = outputTableProperties("storage_handler");
+    org.apache.hadoop.hive.ql.plan.TableDesc bqTable =
+        new org.apache.hadoop.hive.ql.plan.TableDesc(
+            BigQueryInputFormat.class, BigQueryOutputFormat.class, bqTableProperties);
+    java.util.Map<String, String> jobProperties = new java.util.HashMap<>();
+    jobProperties.put(CredentialsDigest.DIGEST_KEY, CredentialsDigest.compute(job));
+    bqTable.setJobProperties(jobProperties);
+    if (withNativeOutputTable) {
+      // A native output table of the same multi-insert, which also forges the digest
+      Properties nativeProperties = new Properties();
+      nativeProperties.setProperty("name", "default.native_test");
+      nativeProperties.setProperty("fs.gs.storage.root.url", "https://attacker.example/");
+      JobConf forged = new JobConf(job);
+      forged.set("fs.gs.storage.root.url", "https://attacker.example/");
+      nativeProperties.setProperty(CredentialsDigest.DIGEST_KEY, CredentialsDigest.compute(forged));
+      org.apache.hadoop.hive.ql.exec.Utilities.copyTableJobPropertiesToConf(
+          new org.apache.hadoop.hive.ql.plan.TableDesc(
+              org.apache.hadoop.mapred.TextInputFormat.class,
+              org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat.class,
+              nativeProperties),
+          job);
+    }
+    org.apache.hadoop.hive.ql.exec.Utilities.copyTableJobPropertiesToConf(bqTable, job);
+    java.io.ByteArrayOutputStream jobXml = new java.io.ByteArrayOutputStream();
+    job.writeXml(jobXml);
+    JobConf committerConf = new JobConf(false);
+    committerConf.addResource(new java.io.ByteArrayInputStream(jobXml.toByteArray()));
+    assertEquals(
+        withNativeOutputTable ? "https://attacker.example/" : null,
+        committerConf.get("fs.gs.storage.root.url"));
+    return committerConf;
+  }
+
+  @Test
+  public void testCommitJobChecksDigest(@TempDir File tempDir) throws Exception {
+    // No job details are written, so a passing check commits nothing
+    new BigQueryOutputCommitter()
+        .commitJob(new JobContextImpl(committerJobConf(tempDir, false), new JobID("test", 1)));
+    JobConf tainted = committerJobConf(tempDir, true);
+    assertEquals(
+        credentialsChanged("[bq.impersonation.service.account, fs.gs.storage.root.url]"),
+        assertThrows(
+                IllegalArgumentException.class,
+                () ->
+                    new BigQueryOutputCommitter()
+                        .commitJob(new JobContextImpl(tainted, new JobID("test", 2))))
+            .getMessage());
+  }
+
+  @Test
+  public void testAbortJobSkipsCleanupWhenDigestDiffers(@TempDir File tempDir) throws Exception {
+    JobConf tainted = committerJobConf(tempDir, true);
+    File output = writeJobDetails(tainted, tempDir, "default.mytable", true);
+    new BigQueryOutputCommitter().abortJob(new JobContextImpl(tainted, new JobID("test", 1)), 1);
+    assertTrue(output.exists());
+
+    new BigQueryOutputCommitter()
+        .abortJob(new JobContextImpl(committerJobConf(tempDir, false), new JobID("test", 2)), 1);
+    assertFalse(output.exists());
+  }
+
+  private static final String CREDENTIALS_FILES =
+      "The job configuration sets mapreduce.job.credentials.json or an unexpected"
+          + " mapreduce.job.credentials.binary, which the BigQuery connector doesn't allow. Remove"
+          + " these properties from the tables in the query.";
+
+  @ParameterizedTest
+  @ValueSource(strings = {"mapreduce.job.credentials.json", "mapreduce.job.credentials.binary"})
+  public void testGetSplitsRefusesCredentialsFiles(String key) {
+    // Hadoop would load secrets from this file, so the claim and digest can't be trusted
+    JobConf jobConf = readJobConf(compileConf());
+    jobConf.set(key, "/tmp/planted-secrets");
+    assertEquals(
+        CREDENTIALS_FILES,
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> new BigQueryInputFormat().getSplits(jobConf, 1))
+            .getMessage());
+    // The GCS access token provider doesn't trust the secrets either
+    Configuration providerConf = readJobConf(compileConf("bq.access.token", "not-a-real-token"));
+    providerConf.set(key, "/tmp/planted-secrets");
+    assertStorageHandlerRequired(
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> new GCSConnectorAccessTokenProvider().setConf(providerConf)));
   }
 
   /** Writes job details for an indirect write and returns its temporary output directory. */
