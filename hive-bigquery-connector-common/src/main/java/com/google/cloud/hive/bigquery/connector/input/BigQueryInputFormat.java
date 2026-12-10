@@ -63,7 +63,7 @@ public class BigQueryInputFormat
       throw new IllegalArgumentException(
           "The BigQuery connector's input format can only read splits that it created");
     }
-    StorageHandlerCheck.checkCredentialsDigest(jobConf);
+    StorageHandlerCheck.checkReadCredentialsDigest(jobConf);
     if (HCatalogUtils.isHCatalogInputJob(jobConf)) {
       InputJobInfo inputJobInfo = HCatalogUtils.getHCatalogInputJobInfo(jobConf);
       HCatalogUtils.updateHadoopConfForHCatalog(jobConf, inputJobInfo.getTableInfo());

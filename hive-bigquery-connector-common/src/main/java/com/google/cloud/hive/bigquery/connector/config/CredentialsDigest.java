@@ -16,6 +16,7 @@
 package com.google.cloud.hive.bigquery.connector.config;
 
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableSet;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -25,6 +26,7 @@ import java.util.SortedMap;
 import java.util.SortedSet;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.regex.Pattern;
 import org.apache.hadoop.conf.Configuration;
 
 /**
@@ -52,26 +54,72 @@ public final class CredentialsDigest {
   /** Job property holding the digest. It is also a denied table property. */
   public static final String DIGEST_KEY = "bq.connector.credentials.digest";
 
-  /** Matched case-insensitively against the start of configuration keys. */
-  static final ImmutableList<String> CREDENTIAL_PREFIXES =
+  /**
+   * Prefixes of the covered settings: credentials, impersonation, and the GCS connector settings
+   * that choose where the bearer token goes or how credentials are obtained. Matched
+   * case-insensitively against the start of configuration keys.
+   */
+  static final ImmutableList<String> COVERED_PREFIXES =
       ImmutableList.of(
           "bq.credentials.",
           "bq.access.token",
           "bq.impersonation.",
           "google.cloud.auth.",
-          "fs.gs.auth.");
+          "fs.gs.auth.",
+          "fs.gs.proxy.",
+          "google.cloud.proxy.",
+          "fs.gs.authorization.handler.",
+          "fs.gs.service.account.auth.",
+          "google.cloud.service.account.auth.",
+          // Location of the connector's work files (job details)
+          "bq.work.dir.");
+
+  /** Covered settings, matched case-insensitively against the whole key. */
+  static final ImmutableSet<String> COVERED_KEYS =
+      ImmutableSet.of(
+          "fs.gs.storage.root.url",
+          "fs.gs.storage.service.path",
+          "fs.gs.token.server.url",
+          "google.cloud.token.server.url",
+          "fs.gs.delegation.token.binding",
+          "fs.gs.enable.service.account.auth",
+          "google.cloud.enable.service.account.auth",
+          "hadoop.security.credential.provider.path");
+
+  /**
+   * File system implementation classes, which Hadoop loads by name: fs.<scheme>.impl and
+   * fs.AbstractFileSystem.<scheme>.impl (but not fs.<scheme>.impl.disable.cache).
+   */
+  private static final Pattern FILE_SYSTEM_IMPL_KEY =
+      Pattern.compile("^fs\\.(abstractfilesystem\\.)?[^.]+\\.impl$");
 
   private CredentialsDigest() {}
 
+  /** Returns true if the given configuration key is covered by the digest. */
+  static boolean isCovered(String key) {
+    String lowerKey = key.toLowerCase(Locale.ROOT);
+    if (COVERED_KEYS.contains(lowerKey) || FILE_SYSTEM_IMPL_KEY.matcher(lowerKey).matches()) {
+      return true;
+    }
+    for (String prefix : COVERED_PREFIXES) {
+      if (lowerKey.startsWith(prefix)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Returns the covered settings with their effective values, the way the connector and Hadoop read
+   * them: with ${...} variables expanded, since a variable can refer to a setting that isn't
+   * covered (for example one that another table's properties set).
+   */
   static SortedMap<String, String> credentialSettings(Configuration conf) {
     SortedMap<String, String> settings = new TreeMap<>();
     for (Map.Entry<String, String> entry : conf) {
-      String lowerKey = entry.getKey().toLowerCase(Locale.ROOT);
-      for (String prefix : CREDENTIAL_PREFIXES) {
-        if (lowerKey.startsWith(prefix)) {
-          settings.put(entry.getKey(), entry.getValue());
-          break;
-        }
+      String key = entry.getKey();
+      if (isCovered(key)) {
+        settings.put(key, conf.get(key));
       }
     }
     return settings;
@@ -114,7 +162,7 @@ public final class CredentialsDigest {
    * handler wasn't called for the table being read or written.
    */
   public static boolean isPresent(Configuration jobConf) {
-    return jobConf.get(DIGEST_KEY) != null;
+    return jobConf.getRaw(DIGEST_KEY) != null;
   }
 
   /**
@@ -122,7 +170,15 @@ public final class CredentialsDigest {
    * compile time. The caller must check {@link #isPresent} first.
    */
   public static void verify(Configuration jobConf) {
-    String expected = jobConf.get(DIGEST_KEY);
+    // getRaw: the recorded value must not go through ${...} expansion
+    verify(jobConf, jobConf.getRaw(DIGEST_KEY));
+  }
+
+  /**
+   * Throws if the job configuration's credential settings differ from the given digest, recorded at
+   * compile time.
+   */
+  public static void verify(Configuration jobConf, String expected) {
     String actual = compute(jobConf);
     if (expected.equals(actual)) {
       return;

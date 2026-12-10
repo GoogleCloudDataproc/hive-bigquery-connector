@@ -29,6 +29,8 @@ import java.util.Properties;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.io.Writable;
 import org.apache.hadoop.mapred.JobConf;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullSource;
@@ -51,6 +53,18 @@ public class StorageHandlerCheckTest {
     jobConf.set("bq.table", "myproject.mydataset.mytable");
     jobConf.set("bq.access.token.provider.fqcn", "com.example.DoesNotExist");
     return jobConf;
+  }
+
+  // These tests cover Hive versions without job secrets (Hive 1 and 2). See
+  // StorageHandlerCheckJobSecretsTest for Hive 3.
+  @BeforeEach
+  public void useJobConfChecks() {
+    StorageHandlerCheck.setUsesJobSecretsForTesting(false);
+  }
+
+  @AfterEach
+  public void restoreDetection() {
+    StorageHandlerCheck.setUsesJobSecretsForTesting(null);
   }
 
   private static void assertStorageHandlerRequired(Throwable e) {

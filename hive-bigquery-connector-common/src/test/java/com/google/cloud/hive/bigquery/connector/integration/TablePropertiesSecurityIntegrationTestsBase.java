@@ -21,18 +21,29 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.google.cloud.bigquery.TableResult;
+import com.google.cloud.hive.bigquery.connector.config.CredentialsDigest;
+import java.io.ByteArrayOutputStream;
+import java.io.OutputStream;
+import java.io.PrintStream;
 import java.lang.reflect.Constructor;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.hive.conf.HiveConf;
 import org.apache.hadoop.hive.metastore.HiveMetaStoreClient;
 import org.apache.hadoop.hive.metastore.api.Table;
 import org.apache.hive.common.util.HiveVersionInfo;
+import org.apache.log4j.Level;
+import org.apache.log4j.spi.LoggingEvent;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -291,6 +302,10 @@ public abstract class TablePropertiesSecurityIntegrationTestsBase extends Integr
   private static final String COMBINE_HIVE_INPUT_FORMAT =
       "org.apache.hadoop.hive.ql.io.CombineHiveInputFormat";
 
+  private static final Pattern MAP_RED_TASK_ERROR =
+      Pattern.compile(
+          "return code [0-9]+ from org\\.apache\\.hadoop\\.hive\\.ql\\.exec\\.mr\\.MapRedTask");
+
   protected static Stream<Arguments> engineAndInputFormat() {
     return Stream.of(
         Arguments.of("mr", HIVE_INPUT_FORMAT),
@@ -332,7 +347,11 @@ public abstract class TablePropertiesSecurityIntegrationTestsBase extends Integr
             ")"));
   }
 
-  /** Creates a regular text table whose table properties set a credential option. */
+  /**
+   * Creates a regular text table whose table properties set a credential option. Its input format
+   * isn't combined by CombineHiveInputFormat, so that with either input format Hive passes the same
+   * MapReduce job configuration to both tables of a UNION.
+   */
   private void createTextTableWithCredentialProperty() throws Exception {
     runHiveQuery(
         String.join(
@@ -341,46 +360,91 @@ public abstract class TablePropertiesSecurityIntegrationTestsBase extends Integr
             HIVE_TEST_TABLE_DDL,
             ")",
             "ROW FORMAT DELIMITED FIELDS TERMINATED BY ','",
+            "STORED AS INPUTFORMAT '" + NonCombinableTextInputFormat.class.getName() + "'",
+            "OUTPUTFORMAT 'org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat'",
             "LOCATION '" + createDataDir().toUri() + "'",
             "TBLPROPERTIES ('bq.access.token.provider.fqcn'='" + FAKE_TOKEN_PROVIDER + "')"));
   }
 
-  /**
-   * Hive 1 runs local MapReduce jobs in a child process, so the client only gets a generic error.
-   * The connector's message is then only in that process's logs.
-   */
-  private static boolean isGenericHive1MapReduceError(String engine, String message) {
-    return HiveVersionInfo.getVersion().startsWith("1.")
-        && engine.equals("mr")
-        && message.contains("return code 1 from org.apache.hadoop.hive.ql.exec.mr.MapRedTask")
-        && !message.contains(FAKE_TOKEN_PROVIDER);
-  }
-
-  private void assertQueryRejected(String engine, String query, String expectedError) {
-    Throwable exception = assertThrows(RuntimeException.class, () -> runHiveQuery(query));
-    String message = getFullMessage(exception);
-    assertTrue(
-        message.contains(expectedError) || isGenericHive1MapReduceError(engine, message), message);
-    assertFalse(message.contains(FAKE_TOKEN_PROVIDER), message);
-  }
-
-  /**
-   * Runs a query that also reads a table whose properties set a credential option. The query may
-   * succeed (if the other table's properties never reach the connector's configuration, as with
-   * Tez, which uses one configuration per vertex) or fail with the connector's error, but the
-   * connector must never use the other table's option.
-   */
-  private void assertQueryDoesNotUseOtherTableCredentials(
-      String engine, String query, String expectedError) {
-    try {
-      runHiveQuery(query);
-    } catch (RuntimeException exception) {
-      String message = getFullMessage(exception);
-      assertTrue(
-          message.contains(expectedError) || isGenericHive1MapReduceError(engine, message),
-          message);
-      assertFalse(message.contains(FAKE_TOKEN_PROVIDER), message);
+  private boolean logsContain(String s) {
+    if (capturedErr != null && capturedErr.toString().contains(s)) {
+      return true;
     }
+    for (LoggingEvent event : testLogAppender.getLogs()) {
+      if (String.valueOf(event.getRenderedMessage()).contains(s)) {
+        return true;
+      }
+      String[] throwable = event.getThrowableStrRep();
+      if (throwable != null && String.join("\n", throwable).contains(s)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Checks the error of a query that the connector must have rejected. With MapReduce on Hive 1,
+   * the client only gets a generic "return code 1" error, so the connector's error is looked up in
+   * the logs.
+   */
+  private void assertRejectedWith(String engine, Throwable exception, String expectedError) {
+    String message = getFullMessage(exception);
+    assertFalse(message.contains(FAKE_TOKEN_PROVIDER), message);
+    assertFalse(logsContain(FAKE_TOKEN_PROVIDER), "The logs name " + FAKE_TOKEN_PROVIDER);
+    if (engine.equals("mr")
+        && !message.contains(expectedError)
+        && MAP_RED_TASK_ERROR.matcher(message).find()) {
+      // A failed MapReduce job submission or task only reaches the client as a return code. The
+      // connector's error is in the logs.
+      assertTrue(logsContain(expectedError), "The logs don't contain: " + expectedError);
+    } else {
+      assertTrue(message.contains(expectedError), message);
+    }
+  }
+
+  // Some Hive versions print a failed MapReduce task's exception to stderr rather than through
+  // log4j 1, so stderr is captured too while a query runs.
+  private PrintStream originalErr;
+  private ByteArrayOutputStream capturedErr;
+
+  private void startLogCapture() {
+    initLoggingCapture(Level.ERROR);
+    clearLogs();
+    if (originalErr == null) {
+      originalErr = System.err;
+    }
+    capturedErr = new ByteArrayOutputStream();
+    OutputStream tee =
+        new OutputStream() {
+          @Override
+          public void write(int b) {
+            originalErr.write(b);
+            capturedErr.write(b);
+          }
+
+          @Override
+          public void write(byte[] b, int off, int len) {
+            originalErr.write(b, off, len);
+            capturedErr.write(b, off, len);
+          }
+        };
+    System.setErr(new PrintStream(tee, true));
+  }
+
+  @AfterEach
+  public void restoreStderr() {
+    if (originalErr != null) {
+      System.setErr(originalErr);
+      originalErr = null;
+      capturedErr = null;
+    }
+  }
+
+  /** Runs a query that must fail with the given connector error. */
+  private void assertQueryRejected(String engine, String query, String expectedError) {
+    startLogCapture();
+    Throwable exception = assertThrows(RuntimeException.class, () -> runHiveQuery(query));
+    assertRejectedWith(engine, exception, expectedError);
   }
 
   @ParameterizedTest
@@ -425,7 +489,11 @@ public abstract class TablePropertiesSecurityIntegrationTestsBase extends Integr
 
   /**
    * Reads a connector table and a regular text table whose table properties set a credential option
-   * in the same query.
+   * in the same query. With MapReduce, HiveInputFormat passes one job configuration to both tables:
+   * if it processes the text table first, the connector sees the text table's option and must
+   * refuse to run. If it processes the connector table first, the option arrives after the
+   * connector has computed its splits, and the query succeeds. With Tez, each table has its own
+   * configuration and the query always succeeds.
    */
   @ParameterizedTest
   @MethodSource("engineAndInputFormat")
@@ -433,26 +501,170 @@ public abstract class TablePropertiesSecurityIntegrationTestsBase extends Integr
       throws Exception {
     initHiveWithInputFormat(engine, inputFormat);
     createExternalTable(TEST_TABLE_NAME, HIVE_TEST_TABLE_DDL, BIGQUERY_TEST_TABLE_DDL);
+    runBqQuery("INSERT `${dataset}." + TEST_TABLE_NAME + "` VALUES (123, 'hello')");
     createTextTableWithCredentialProperty();
     String union = "SELECT * FROM (SELECT number FROM %s UNION ALL SELECT number FROM %s) u";
-    assertQueryDoesNotUseOtherTableCredentials(
-        engine, String.format(union, TEST_TABLE_NAME, TEXT_TABLE_NAME), CREDENTIALS_CHANGED_ERROR);
-    assertQueryDoesNotUseOtherTableCredentials(
-        engine, String.format(union, TEXT_TABLE_NAME, TEST_TABLE_NAME), CREDENTIALS_CHANGED_ERROR);
+    String[] queries = {
+      String.format(union, TEST_TABLE_NAME, TEXT_TABLE_NAME),
+      String.format(union, TEXT_TABLE_NAME, TEST_TABLE_NAME)
+    };
+    int rejected = 0;
+    for (String query : queries) {
+      startLogCapture();
+      try {
+        List<Object[]> rows = runHiveQuery(query);
+        assertEquals(2, rows.size(), query);
+        assertFalse(logsContain(FAKE_TOKEN_PROVIDER), "The logs name " + FAKE_TOKEN_PROVIDER);
+      } catch (RuntimeException exception) {
+        // Only MapReduce shares one job configuration between the tables
+        assertEquals("mr", engine, getFullMessage(exception));
+        assertRejectedWith(engine, exception, CREDENTIALS_CHANGED_ERROR);
+        rejected++;
+      }
+    }
+    if (engine.equals("mr")) {
+      // Whichever order makes HiveInputFormat process the text table first must be rejected
+      assertTrue(rejected >= 1, "No query was rejected");
+    }
   }
 
-  /** Writes to a connector table from a text table whose properties set a credential option. */
+  /**
+   * Writes to a connector table from a text table whose properties set a credential option. Hive
+   * copies the input table's properties into the task's configuration (if not already set), which
+   * the connector's record writer uses. The write must either be rejected by the connector or
+   * succeed without using the option.
+   */
   @ParameterizedTest
   @MethodSource(EXECUTION_ENGINE)
   public void testWriteFromTextTableWithCredentialProperty(String engine) throws Exception {
     initHive(engine);
     createExternalTable(TEST_TABLE_NAME, HIVE_TEST_TABLE_DDL, BIGQUERY_TEST_TABLE_DDL);
     createTextTableWithCredentialProperty();
-    assertQueryDoesNotUseOtherTableCredentials(
-        engine,
-        String.format(
-            "INSERT INTO %s SELECT number, text FROM %s", TEST_TABLE_NAME, TEXT_TABLE_NAME),
-        CREDENTIALS_CHANGED_ERROR);
+    startLogCapture();
+    try {
+      runHiveQuery(
+          String.format(
+              "INSERT INTO %s SELECT number, text FROM %s", TEST_TABLE_NAME, TEXT_TABLE_NAME));
+    } catch (RuntimeException exception) {
+      assertRejectedWith(engine, exception, CREDENTIALS_CHANGED_ERROR);
+      return;
+    }
+    assertFalse(logsContain(FAKE_TOKEN_PROVIDER), "The logs name " + FAKE_TOKEN_PROVIDER);
+    TableResult result = runBqQuery("SELECT * FROM `${dataset}." + TEST_TABLE_NAME + "`");
+    assertEquals(1, result.getTotalRows());
+  }
+
+  /**
+   * Creates a native table that uses the connector's input format and sets " storage_handler" (with
+   * a space): Hive then doesn't call the storage handler, but Hadoop's Configuration.set() trims
+   * the name when Hive copies it into the job configuration.
+   */
+  private void createNativeTableWithSpaceInStorageHandlerKey(String... extraProperties)
+      throws Exception {
+    StringBuilder properties = new StringBuilder();
+    for (int i = 0; i < extraProperties.length; i += 2) {
+      properties.append(
+          String.format("  '%s'='%s',\n", extraProperties[i], extraProperties[i + 1]));
+    }
+    runHiveQuery(
+        String.join(
+            "\n",
+            "CREATE EXTERNAL TABLE " + NATIVE_TABLE_NAME + " (",
+            HIVE_TEST_TABLE_DDL,
+            ")",
+            "ROW FORMAT SERDE 'com.google.cloud.hive.bigquery.connector.BigQuerySerDe'",
+            "STORED AS INPUTFORMAT"
+                + " 'com.google.cloud.hive.bigquery.connector.input.BigQueryInputFormat'",
+            "OUTPUTFORMAT 'org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat'",
+            "LOCATION '" + createDataDir().toUri() + "'",
+            "TBLPROPERTIES (",
+            properties.toString()
+                + "  ' storage_handler'="
+                + "'com.google.cloud.hive.bigquery.connector.BigQueryStorageHandler',",
+            "  'bq.table'='${project}.${dataset}." + TEST_TABLE_NAME + "',",
+            "  'bq.access.token.provider.fqcn'='" + FAKE_TOKEN_PROVIDER + "'",
+            ")"));
+  }
+
+  @ParameterizedTest
+  @MethodSource(EXECUTION_ENGINE)
+  public void testNativeTableWithSpaceInStorageHandlerKeyIsRejected(String engine)
+      throws Exception {
+    initHive(engine);
+    createBqTable(TEST_TABLE_NAME, BIGQUERY_TEST_TABLE_DDL);
+    createNativeTableWithSpaceInStorageHandlerKey();
+    assertQueryRejected(
+        engine, "SELECT DISTINCT number FROM " + NATIVE_TABLE_NAME, STORAGE_HANDLER_REQUIRED_ERROR);
+  }
+
+  /**
+   * Same, after a query on a connector table in the same session: Hive 3 also adds job secrets to
+   * the current user's credentials, which must not make the later native table pass.
+   */
+  @ParameterizedTest
+  @MethodSource(EXECUTION_ENGINE)
+  public void testNativeTableAfterConnectorTableQueryIsRejected(String engine) throws Exception {
+    initHive(engine);
+    createExternalTable(TEST_TABLE_NAME, HIVE_TEST_TABLE_DDL, BIGQUERY_TEST_TABLE_DDL);
+    runBqQuery("INSERT `${dataset}." + TEST_TABLE_NAME + "` VALUES (123, 'hello')");
+    // A fetch task and a job on the connector table
+    assertEquals(1, runHiveQuery("SELECT * FROM " + TEST_TABLE_NAME).size());
+    assertEquals(1, runHiveQuery("SELECT DISTINCT number FROM " + TEST_TABLE_NAME).size());
+    createNativeTableWithSpaceInStorageHandlerKey();
+    assertQueryRejected(
+        engine, "SELECT DISTINCT number FROM " + NATIVE_TABLE_NAME, STORAGE_HANDLER_REQUIRED_ERROR);
+    assertQueryRejected(
+        engine, "SELECT * FROM " + NATIVE_TABLE_NAME, STORAGE_HANDLER_REQUIRED_ERROR);
+  }
+
+  /**
+   * A native table can also copy the job properties that the storage handler records, including a
+   * digest it computes itself. On Hive 3, the connector relies on job secrets, which table
+   * properties can't set. Hive 1 and 2 have no job secrets, so this remains possible there (see the
+   * README).
+   */
+  @ParameterizedTest
+  @MethodSource(EXECUTION_ENGINE)
+  public void testNativeTableWithForgedJobPropertiesIsRejectedOnHive3(String engine)
+      throws Exception {
+    Assumptions.assumeTrue(isHive3OrLater(), "Hive 1 and 2 have no job secrets");
+    initHive(engine);
+    createBqTable(TEST_TABLE_NAME, BIGQUERY_TEST_TABLE_DDL);
+    Configuration taintedConf = new Configuration(hive.getHiveConf());
+    taintedConf.set("bq.access.token.provider.fqcn", FAKE_TOKEN_PROVIDER);
+    createNativeTableWithSpaceInStorageHandlerKey(
+        " bq.connector.credentials.digest",
+        CredentialsDigest.compute(taintedConf),
+        " bq.connector.split.claim",
+        "true");
+    assertQueryRejected(
+        engine, "SELECT DISTINCT number FROM " + NATIVE_TABLE_NAME, STORAGE_HANDLER_REQUIRED_ERROR);
+  }
+
+  /** Two connector tables in one map work must both be readable. */
+  @ParameterizedTest
+  @MethodSource("engineAndInputFormat")
+  public void testTwoConnectorTablesInUnion(String engine, String inputFormat) throws Exception {
+    initHiveWithInputFormat(engine, inputFormat);
+    createExternalTable(TEST_TABLE_NAME, HIVE_TEST_TABLE_DDL, BIGQUERY_TEST_TABLE_DDL);
+    createExternalTable(
+        ANOTHER_TEST_TABLE_NAME, HIVE_ANOTHER_TEST_TABLE_DDL, BIGQUERY_ANOTHER_TEST_TABLE_DDL);
+    runBqQuery("INSERT `${dataset}." + TEST_TABLE_NAME + "` VALUES (123, 'hello')");
+    runBqQuery(
+        "INSERT `${dataset}." + ANOTHER_TEST_TABLE_NAME + "` VALUES (456, 'world'), (789, 'x')");
+    List<Object[]> rows =
+        runHiveQuery(
+            String.format(
+                "SELECT * FROM (SELECT number FROM %s UNION ALL SELECT num FROM %s) u",
+                TEST_TABLE_NAME, ANOTHER_TEST_TABLE_NAME));
+    assertEquals(3, rows.size());
+    // The same table twice
+    rows =
+        runHiveQuery(
+            String.format(
+                "SELECT * FROM (SELECT number FROM %s UNION ALL SELECT number FROM %s) u",
+                TEST_TABLE_NAME, TEST_TABLE_NAME));
+    assertEquals(2, rows.size());
   }
 
   @Test

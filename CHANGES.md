@@ -11,8 +11,9 @@
   recreate the table. Set these options in the cluster configuration instead. The connector's input
   and output formats also refuse to run for tables that don't use its storage handler, or when
   another table in the query sets credential properties, and the connector only deserializes the
-  classes that make up HCatalog job information. See the "Security" section of the README for the
-  full list of keys.
+  classes that make up HCatalog job information. Hive 1.x and 2.x get weaker read checks than Hive
+  3.x, because they have no job secrets for storage handlers. See the "Security" section of the
+  README for details and the full list of keys.
 * Upgraded bundled dependencies, added shading verification, and updated Maven Central publishing URL to remediate CVEs.
 * Added support for Dataproc 2.2.
 * Added support for customer-managed encryption key (CMEK).

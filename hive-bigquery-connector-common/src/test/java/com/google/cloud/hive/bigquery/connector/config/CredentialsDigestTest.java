@@ -155,4 +155,72 @@ public class CredentialsDigestTest {
         e.getMessage());
     assertFalse(e.getMessage().contains("fake-test-token-value"));
   }
+
+  @Test
+  public void testCoversGcsAndFileSystemSettings() {
+    String[] covered = {
+      "fs.gs.storage.root.url",
+      "fs.gs.storage.service.path",
+      "fs.gs.proxy.address",
+      "google.cloud.proxy.address",
+      "fs.gs.token.server.url",
+      "google.cloud.token.server.url",
+      "fs.gs.authorization.handler.impl",
+      "fs.gs.delegation.token.binding",
+      "fs.gs.enable.service.account.auth",
+      "fs.gs.service.account.auth.keyfile",
+      "google.cloud.enable.service.account.auth",
+      "google.cloud.service.account.auth.email",
+      "fs.gs.impl",
+      "fs.hdfs.impl",
+      "fs.AbstractFileSystem.gs.impl",
+      "hadoop.security.credential.provider.path",
+      "bq.work.dir.parent.path",
+      "bq.work.dir.name.prefix"
+    };
+    for (String key : covered) {
+      assertTrue(CredentialsDigest.isCovered(key), key);
+      assertNotEquals(
+          CredentialsDigest.compute(conf()), CredentialsDigest.compute(conf(key, "x")), key);
+    }
+    String[] notCovered = {
+      "fs.gs.impl.disable.cache",
+      "fs.defaultFS",
+      "fs.gs.block.size",
+      "bq.table",
+      "bq.temp.gcs.path",
+      "hive.execution.engine"
+    };
+    for (String key : notCovered) {
+      assertFalse(CredentialsDigest.isCovered(key), key);
+    }
+  }
+
+  @Test
+  public void testUsesEffectiveValuesWithVariables() {
+    // A covered setting can refer to a setting that isn't covered, which another table can set
+    Configuration sessionConf =
+        conf("bq.access.token.provider.config", "${my.provider.config}", "my.provider.config", "a");
+    String recordedDigest = CredentialsDigest.compute(sessionConf);
+    Configuration jobConf = new Configuration(sessionConf);
+    jobConf.set("my.provider.config", "b");
+    jobConf.set(CredentialsDigest.DIGEST_KEY, recordedDigest);
+    IllegalArgumentException e =
+        assertThrows(IllegalArgumentException.class, () -> CredentialsDigest.verify(jobConf));
+    assertEquals(
+        "The job configuration's credential settings differ from those when the query was"
+            + " compiled, probably because another table in the query sets them as table"
+            + " properties: [bq.access.token.provider.config]",
+        e.getMessage());
+  }
+
+  @Test
+  public void testRecordedDigestIsReadWithoutVariableExpansion() {
+    Configuration sessionConf = conf("bq.access.token", "t");
+    Configuration jobConf = new Configuration(sessionConf);
+    // A digest that only matches once ${...} is expanded must not be accepted
+    jobConf.set("my.digest", CredentialsDigest.compute(sessionConf));
+    jobConf.set(CredentialsDigest.DIGEST_KEY, "${my.digest}");
+    assertThrows(IllegalArgumentException.class, () -> CredentialsDigest.verify(jobConf));
+  }
 }

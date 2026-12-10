@@ -35,8 +35,10 @@ public class BigQueryStorageHandler extends BigQueryStorageHandlerBase {
   }
 
   @Override
-  public void configureInputJobCredentials(TableDesc tableDesc, Map<String, String> map) {
-    // Do nothing
+  public void configureInputJobCredentials(TableDesc tableDesc, Map<String, String> jobSecrets) {
+    // Hive adds the job secrets to the job configuration's credentials for this table only, and a
+    // table property can't set them. See StorageHandlerCheck.
+    validateTableAndRecordReadJobSecrets(tableDesc, jobSecrets);
   }
 
   /*

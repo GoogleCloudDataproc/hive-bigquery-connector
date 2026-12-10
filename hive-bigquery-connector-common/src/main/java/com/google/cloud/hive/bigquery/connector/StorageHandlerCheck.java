@@ -16,9 +16,16 @@
 package com.google.cloud.hive.bigquery.connector;
 
 import com.google.cloud.hive.bigquery.connector.config.CredentialsDigest;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Properties;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.hive.metastore.api.hive_metastoreConstants;
+import org.apache.hadoop.hive.ql.plan.TableDesc;
+import org.apache.hadoop.io.Text;
+import org.apache.hadoop.mapred.JobConf;
+import org.apache.hadoop.security.Credentials;
 
 /**
  * Makes sure the connector's input format, output format, and committer only run for tables that
@@ -30,6 +37,13 @@ import org.apache.hadoop.hive.metastore.api.hive_metastoreConstants;
  * output format directly, skip those checks, and still have Hive copy its table properties
  * (including credentials) into the job configuration. Setting {@code storage_handler} by hand makes
  * Hive call the storage handler, so its checks run.
+ *
+ * <p>Known limitation on Hive 1 and 2: without job secrets, the read checks rely on the job
+ * configuration, which table properties can change. A native table can set " storage_handler"
+ * (which Hadoop trims into storage_handler, while Hive doesn't treat the table as using a storage
+ * handler) and a credentials digest it computed itself. With MapReduce, another table read in the
+ * same map work can also leave its properties in the shared job configuration. The README documents
+ * this.
  */
 public final class StorageHandlerCheck {
 
@@ -41,6 +55,12 @@ public final class StorageHandlerCheck {
    */
   public static final String STORAGE_HANDLER_CLASS =
       "com.google.cloud.hive.bigquery.connector.BigQueryStorageHandler";
+
+  /** Job secret (Hive 3) that lets one getSplits() call run for the table it was recorded for. */
+  static final Text SPLIT_CLAIM_SECRET = new Text("bq.connector.split.claim");
+
+  /** Job secret (Hive 3) holding the digest of the compile-time credential settings. */
+  static final Text DIGEST_SECRET = new Text(CredentialsDigest.DIGEST_KEY);
 
   private StorageHandlerCheck() {}
 
@@ -94,16 +114,79 @@ public final class StorageHandlerCheck {
   }
 
   /**
-   * Checks a job configuration before computing input splits, then removes its storage_handler
-   * property. Hive's HiveInputFormat passes one configuration to the input format of every table a
-   * map work reads, adding each table's properties in turn and never removing any. Removing the
-   * property makes sure a later table without the storage handler can't reuse this table's value.
-   * The next BigQuery table sets it again from its own properties.
+   * Checks a job configuration before computing input splits, then claims it so that a later table
+   * in the same job configuration can't reuse the check.
+   *
+   * <p>Hive's HiveInputFormat passes one configuration to the input format of every table a map
+   * work reads, adding each table's properties in turn and never removing any. On Hive 3, the
+   * storage handler records a claim in the table's job secrets, which Hive adds to the job
+   * configuration's credentials for that table only, and which a table property can't set. Other
+   * Hive versions have no job secrets, so the check falls back to the storage_handler property,
+   * which this method removes for the same reason. See {@link #usesJobSecrets()}.
    */
-  public static void checkAndClaimSplitConf(Configuration jobConf) {
-    check(jobConf);
-    jobConf.unset(STORAGE_HANDLER_KEY);
-    checkCredentialsDigest(jobConf);
+  public static void checkAndClaimSplitConf(JobConf jobConf) {
+    if (usesJobSecrets()) {
+      Credentials credentials = jobConf.getCredentials();
+      if (credentials.getSecretKey(SPLIT_CLAIM_SECRET) == null) {
+        throw new IllegalArgumentException(errorMessage());
+      }
+      credentials.removeSecretKey(SPLIT_CLAIM_SECRET);
+      checkReadCredentialsDigest(jobConf);
+    } else {
+      check(jobConf);
+      jobConf.unset(STORAGE_HANDLER_KEY);
+      checkCredentialsDigest(jobConf);
+    }
+  }
+
+  /**
+   * Throws unless the job configuration's credential settings match the digest recorded at compile
+   * time for the table being read: in the job secrets on Hive 3 (which a table property can't set),
+   * or in the job properties otherwise.
+   */
+  public static void checkReadCredentialsDigest(JobConf jobConf) {
+    if (!usesJobSecrets()) {
+      checkCredentialsDigest(jobConf);
+      return;
+    }
+    byte[] digest = jobConf.getCredentials().getSecretKey(DIGEST_SECRET);
+    if (digest == null) {
+      throw new IllegalArgumentException(errorMessage());
+    }
+    CredentialsDigest.verify(jobConf, new String(digest, StandardCharsets.UTF_8));
+  }
+
+  /** Returns the job secrets that the storage handler records for a table being read. */
+  public static Map<String, String> createReadJobSecrets(Configuration compileTimeConf) {
+    Map<String, String> secrets = new HashMap<>();
+    secrets.put(SPLIT_CLAIM_SECRET.toString(), "true");
+    secrets.put(DIGEST_SECRET.toString(), CredentialsDigest.compute(compileTimeConf));
+    return secrets;
+  }
+
+  private static Boolean usesJobSecrets = null;
+
+  /**
+   * Returns true if this version of Hive copies storage handlers' job secrets into the job
+   * configuration's credentials (Hive 3 and later: TableDesc.getJobSecrets()).
+   */
+  static synchronized boolean usesJobSecrets() {
+    if (usesJobSecrets == null) {
+      boolean found;
+      try {
+        TableDesc.class.getMethod("getJobSecrets");
+        found = true;
+      } catch (NoSuchMethodException e) {
+        found = false;
+      }
+      usesJobSecrets = found;
+    }
+    return usesJobSecrets;
+  }
+
+  /** Overrides {@link #usesJobSecrets()} in tests. Pass null to restore the detection. */
+  static synchronized void setUsesJobSecretsForTesting(Boolean value) {
+    usesJobSecrets = value;
   }
 
   static String errorMessage() {

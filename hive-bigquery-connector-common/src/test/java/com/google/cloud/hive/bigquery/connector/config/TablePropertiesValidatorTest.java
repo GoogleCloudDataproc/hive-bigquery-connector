@@ -53,6 +53,18 @@ public class TablePropertiesValidatorTest {
       "bq.connector.query.id",
       "hcat.output.schema",
       "bq.connector.credentials.digest",
+      // GCS endpoints, proxies, and handler classes, and file system implementation classes
+      "fs.gs.storage.root.url",
+      "fs.gs.proxy.address",
+      "fs.gs.authorization.handler.impl",
+      "fs.gs.impl",
+      "fs.hdfs.impl",
+      "fs.AbstractFileSystem.gs.impl",
+      "google.cloud.proxy.address",
+      "google.cloud.token.server.url",
+      "bq.work.dir.parent.path",
+      "bq.work.dir.name.prefix",
+      "hadoop.security.credential.provider.path",
       // Mixed case
       "BQ.Access.Token",
       "Bq.Impersonation.Service.Account.For.User.bob",

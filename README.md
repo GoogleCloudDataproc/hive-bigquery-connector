@@ -722,8 +722,9 @@ or `SERDEPROPERTIES` contain any of the following, because anyone who can create
 could otherwise choose the credentials used by everyone who queries it. Keys are matched ignoring
 case and leading or trailing whitespace:
 
-* Keys that start with `bq.credentials.`, `bq.access.token`, `bq.impersonation.`,
-  `google.cloud.auth.`, `fs.gs.auth.`, `mapreduce.lib.hcat`, or `hive.bq.connector.`
+* Keys that start with `bq.credentials.`, `bq.access.token`, `bq.impersonation.`, `fs.`,
+  `google.cloud.`, `bq.work.dir.`, `mapreduce.lib.hcat`, or `hive.bq.connector.`
+* `hadoop.security.credential.provider.path`
 * The connector's internal keys `bq.output.tables`, `bq.create.tables`,
   `...this.is.an.output.job...`, `bq.connector.query.id`, `hcat.output.schema`, and
   `bq.connector.credentials.digest`
@@ -748,6 +749,14 @@ configurations.
 
 The connector's input and output formats only work for tables created with
 `STORED BY 'com.google.cloud.hive.bigquery.connector.BigQueryStorageHandler'`.
+
+On Hive 3.x, the connector checks reads with job secrets that its storage handler records and that
+table properties can't set. Hive 1.x and 2.x have no job secrets, so there the connector relies on
+the job configuration, which table properties can change. On those versions, a user who can create
+tables could still create a table that names the connector's input format directly and imitates
+the storage handler's settings, so that the connector uses that table's properties. With
+MapReduce, the same applies to a table read in the same stage as a BigQuery table. On Hive 1.x and
+2.x, only let trusted users create tables.
 
 For Pig and HCatalog jobs, the connector only deserializes the classes that make up HCatalog's job
 information objects.

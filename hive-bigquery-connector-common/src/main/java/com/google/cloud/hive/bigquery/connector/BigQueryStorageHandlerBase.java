@@ -41,6 +41,7 @@ import com.google.common.base.Preconditions;
 import com.google.inject.Guice;
 import com.google.inject.Injector;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.Map;
 import java.util.Optional;
@@ -62,10 +63,12 @@ import org.apache.hadoop.hive.ql.security.authorization.HiveAuthorizationProvide
 import org.apache.hadoop.hive.serde2.AbstractSerDe;
 import org.apache.hadoop.hive.serde2.Deserializer;
 import org.apache.hadoop.hive.serde2.objectinspector.StructObjectInspector;
+import org.apache.hadoop.io.Text;
 import org.apache.hadoop.mapred.InputFormat;
 import org.apache.hadoop.mapred.JobConf;
 import org.apache.hadoop.mapred.JobContext;
 import org.apache.hadoop.mapred.OutputFormat;
+import org.apache.hadoop.security.Credentials;
 import org.apache.hive.hcatalog.common.HCatConstants;
 import org.apache.hive.hcatalog.mapreduce.OutputJobInfo;
 
@@ -247,6 +250,39 @@ public abstract class BigQueryStorageHandlerBase
     }
   }
 
+  /**
+   * Validates the table, then records the job secrets that BigQueryInputFormat requires on Hive 3
+   * (see {@link StorageHandlerCheck#checkAndClaimSplitConf}). Called from Hive 3's
+   * configureInputJobCredentials().
+   */
+  protected void validateTableAndRecordReadJobSecrets(
+      TableDesc tableDesc, Map<String, String> jobSecrets) {
+    validateTableAndRecordJobProperties(tableDesc, null);
+    jobSecrets.putAll(StorageHandlerCheck.createReadJobSecrets(conf));
+  }
+
+  /**
+   * HCatalog calls configureInputJobProperties() but not configureInputJobCredentials(), so on Hive
+   * 3 the job secrets are added to its job configuration's credentials directly. Only HCatalog's
+   * HCatUtil.getInputJobProperties() puts the HCatalog job info in the table descriptor's job
+   * properties (table properties can't, and the key is a denied table property anyway), and it
+   * configures the storage handler with the HCatalog job's own configuration.
+   */
+  private void recordReadJobSecretsForHCatalog(TableDesc tableDesc) {
+    if (!StorageHandlerCheck.usesJobSecrets()
+        || tableDesc.getJobProperties() == null
+        || !tableDesc.getJobProperties().containsKey(HCatConstants.HCAT_KEY_JOB_INFO)
+        || !(conf instanceof JobConf)) {
+      return;
+    }
+    Credentials credentials = ((JobConf) conf).getCredentials();
+    for (Map.Entry<String, String> secret :
+        StorageHandlerCheck.createReadJobSecrets(conf).entrySet()) {
+      credentials.addSecretKey(
+          new Text(secret.getKey()), secret.getValue().getBytes(StandardCharsets.UTF_8));
+    }
+  }
+
   @Override
   public void configureOutputJobProperties(TableDesc tableDesc, Map<String, String> jobProperties) {
     validateTableAndRecordJobProperties(tableDesc, jobProperties);
@@ -345,6 +381,7 @@ public abstract class BigQueryStorageHandlerBase
   @Override
   public void configureInputJobProperties(TableDesc tableDesc, Map<String, String> jobProperties) {
     validateTableAndRecordJobProperties(tableDesc, jobProperties);
+    recordReadJobSecretsForHCatalog(tableDesc);
     // Special case for HCatalog
     if (tableDesc.getJobProperties() != null
         && tableDesc.getJobProperties().containsKey(HCatConstants.HCAT_KEY_JOB_INFO)) {
