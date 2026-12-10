@@ -16,6 +16,7 @@
 package com.google.cloud.hive.bigquery.connector.output;
 
 import com.google.cloud.hive.bigquery.connector.JobDetails;
+import com.google.cloud.hive.bigquery.connector.StorageHandlerCheck;
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConfig;
 import com.google.cloud.hive.bigquery.connector.output.direct.DirectRecordWriter;
 import com.google.cloud.hive.bigquery.connector.output.indirect.IndirectAvroRecordWriter;
@@ -47,6 +48,14 @@ public class BigQueryOutputFormat
   public org.apache.hadoop.mapred.RecordWriter<NullWritable, Writable> getRecordWriter(
       FileSystem fileSystem, JobConf jobConf, String hmsDbTableName, Progressable progressable)
       throws IOException {
+    // Must run before anything builds credentials from, or deserializes, the job configuration
+    StorageHandlerCheck.check(jobConf);
+    StorageHandlerCheck.checkCredentialsDigest(jobConf);
+    return createRecordWriter(jobConf, hmsDbTableName);
+  }
+
+  private org.apache.hadoop.mapred.RecordWriter<NullWritable, Writable> createRecordWriter(
+      JobConf jobConf, String hmsDbTableName) throws IOException {
     if (HCatalogUtils.isHCatalogOutputJob(jobConf)) {
       OutputJobInfo outputJobInfo = HCatalogUtils.getHCatalogOutputJobInfo(jobConf);
       hmsDbTableName =
@@ -72,7 +81,11 @@ public class BigQueryOutputFormat
       Properties properties,
       Progressable progressable)
       throws IOException {
-    return (RecordWriter) getRecordWriter(null, jobConf, properties.getProperty("name"), null);
+    // Hive passes the output table's properties here. The job configuration may instead hold the
+    // properties of an input table, so it can't be used to check the output table.
+    StorageHandlerCheck.check(properties);
+    StorageHandlerCheck.checkCredentialsDigest(jobConf);
+    return (RecordWriter) createRecordWriter(jobConf, properties.getProperty("name"));
   }
 
   @Override

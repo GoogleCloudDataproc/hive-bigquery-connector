@@ -37,6 +37,15 @@ import java.io.ObjectStreamClass;
  * properties at query compile time. Stopping the deserialization of {@code InputJobInfo} in {@code
  * getSplits} and {@code getRecordReader} altogether would close this gap and is a possible
  * follow-up.
+ *
+ * <p>Accepted risk: the allowlist includes {@code ArrayList} and {@code HashMap}, so a crafted
+ * object graph (for example deeply nested lists used as map keys) can make deserialization spend
+ * time exponential in its depth computing hash codes. A per-stream depth limit isn't used because
+ * BigQuery allows 15 levels of nested STRUCT fields and each level adds about 3 levels of depth to
+ * the serialized schema ({@code HCatFieldSchema} -> {@code HCatSchema} -> {@code ArrayList}), so a
+ * limit low enough to help would break Pig and HCatalog jobs on deeply nested tables. Reaching this
+ * code with a crafted value requires a session that can SET HCatalog properties (which already
+ * allows worse), since table properties are rejected before any query runs.
  */
 public class HCatalogObjectInputStream extends ObjectInputStream {
 
@@ -94,21 +103,8 @@ public class HCatalogObjectInputStream extends ObjectInputStream {
   }
 
   static boolean isAllowed(String className) {
-    // Array class names look like "[B" or "[[Ljava.lang.String;": check the element type
-    String elementName = className;
-    while (elementName.startsWith("[")) {
-      elementName = elementName.substring(1);
-    }
-    if (elementName.length() != className.length()) {
-      if (elementName.length() == 1) {
-        // Array of primitives
-        return true;
-      }
-      if (!elementName.startsWith("L") || !elementName.endsWith(";")) {
-        return false;
-      }
-      elementName = elementName.substring(1, elementName.length() - 1);
-    }
-    return ALLOWED_CLASSES.contains(elementName);
+    // Exact match only. None of the recorded objects contain arrays, so array classes (whose names
+    // look like "[B" or "[Ljava.lang.String;") are rejected unless listed explicitly.
+    return ALLOWED_CLASSES.contains(className);
   }
 }

@@ -243,7 +243,14 @@ public abstract class HiveBigQueryConfigTestBase {
     assertThat(opts.getClusteredFields()).isEqualTo(Optional.of(Arrays.asList("d", "e")));
   }
 
-  /** Credential and impersonation options must only come from the cluster configuration. */
+  /**
+   * Credential and impersonation options must only come from the cluster configuration.
+   *
+   * <p>This is a regression guard: HiveBigQueryConfig currently reads these options from the Hadoop
+   * configuration only, so this test passes even without the table-parameter filtering. It fails if
+   * a future change starts reading them from the table parameters without filtering. The filtering
+   * itself is covered by TablePropertiesValidatorTest.
+   */
   @Test
   public void testDeniedTablePropertiesAreIgnored() {
     Configuration conf = new Configuration();

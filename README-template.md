@@ -725,7 +725,8 @@ case and leading or trailing whitespace:
 * Keys that start with `bq.credentials.`, `bq.access.token`, `bq.impersonation.`,
   `google.cloud.auth.`, `fs.gs.auth.`, `mapreduce.lib.hcat`, or `hive.bq.connector.`
 * The connector's internal keys `bq.output.tables`, `bq.create.tables`,
-  `...this.is.an.output.job...`, `bq.connector.query.id`, and `hcat.output.schema`
+  `...this.is.an.output.job...`, `bq.connector.query.id`, `hcat.output.schema`, and
+  `bq.connector.credentials.digest`
 
 `CREATE TABLE` and `ALTER TABLE ... SET TBLPROPERTIES` fail if they set any of these keys. Reads and
 writes of an existing table that has them fail with an error that lists the keys.
@@ -739,6 +740,15 @@ Hive 1.x and 2.x don't allow `ALTER TABLE` on BigQuery tables at all. With those
 the keys directly in the Hive metastore, or drop and recreate the table. Dropping a managed table
 also deletes its BigQuery table.
 
+The connector also fails a query if another table in it (for example, a table that doesn't use the
+BigQuery storage handler) sets credential properties as table properties. To detect this, it
+compares the credential properties in the job configuration with those that HiveServer2 had when it
+compiled the query. So keep the credential properties the same in the HiveServer2 and worker
+configurations.
+
+The connector's input and output formats only work for tables created with
+`STORED BY 'com.google.cloud.hive.bigquery.connector.BigQueryStorageHandler'`.
+
 For Pig and HCatalog jobs, the connector only deserializes the classes that make up HCatalog's job
 information objects.
 
@@ -749,8 +759,6 @@ To keep end users from changing these properties with `SET` statements, we also 
 * Add the credential and impersonation properties to `hive.conf.restricted.list`. Hive 3.x matches
   this list by prefix. Hive 1.x and 2.x match whole names only, so per-user and per-group
   impersonation properties can't be covered there.
-* Add `bq.credentials.key` and `bq.access.token` to `hive.conf.hidden.list`, so that their values
-  aren't shown.
 * Set a JVM-wide deserialization filter with `-Djdk.serialFilter` as defense in depth for HCatalog
   jobs, which deserialize Java objects from the job configuration.
 

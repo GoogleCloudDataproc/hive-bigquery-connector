@@ -18,6 +18,7 @@ package com.google.cloud.hive.bigquery.connector;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import com.google.cloud.hive.bigquery.connector.config.CredentialsDigest;
 import com.google.cloud.hive.bigquery.connector.input.BigQueryInputFormat;
 import com.google.cloud.hive.bigquery.connector.output.BigQueryOutputFormat;
 import java.util.HashMap;
@@ -52,13 +53,31 @@ public abstract class BigQueryStorageHandlerTestBase {
     return new TableDesc(BigQueryInputFormat.class, BigQueryOutputFormat.class, properties);
   }
 
-  private static void assertMessageHasKeysButNotValue(Throwable exception, String... keys) {
+  /**
+   * Whether this version of Hive allows ALTER TABLE on non-native tables, in which case the error
+   * suggests ALTER TABLE statements to fix the table.
+   */
+  protected boolean hiveAllowsAlterTable() {
+    return true;
+  }
+
+  private void assertMessageHasKeysButNotValue(
+      Throwable exception, String keyList, String unsetKeyList) {
     String message = exception.getMessage();
-    assertThat(message).contains("BigQuery table default.mytable has table or SerDe properties");
-    for (String key : keys) {
-      assertThat(message).contains(key);
+    assertThat(message)
+        .startsWith(
+            "BigQuery table default.mytable has table or SerDe properties that are not allowed for"
+                + " security reasons: "
+                + keyList
+                + ".");
+    if (hiveAllowsAlterTable()) {
+      assertThat(message)
+          .contains("ALTER TABLE default.mytable UNSET TBLPROPERTIES " + unsetKeyList + ".");
+    } else {
+      assertThat(message).doesNotContain("ALTER TABLE default.mytable");
+      assertThat(message)
+          .contains("This version of Hive doesn't allow ALTER TABLE on BigQuery tables");
     }
-    assertThat(message).contains("ALTER TABLE default.mytable UNSET TBLPROPERTIES");
     assertThat(message).doesNotContain(SECRET_VALUE);
   }
 
@@ -71,16 +90,6 @@ public abstract class BigQueryStorageHandlerTestBase {
             IllegalArgumentException.class,
             () -> storageHandler.configureInputJobProperties(tableDesc, new HashMap<>()));
     assertMessageHasKeysButNotValue(exception, "[bq.access.token]", "('bq.access.token')");
-    assertThat(exception)
-        .hasMessageThat()
-        .endsWith(
-            "so that dropping it doesn't delete the BigQuery data)."
-                + getExpectedRemediationNote());
-  }
-
-  /** The note the Hive-version-specific storage handler appends to the error message. */
-  protected String getExpectedRemediationNote() {
-    return "";
   }
 
   @Test
@@ -112,9 +121,7 @@ public abstract class BigQueryStorageHandlerTestBase {
             IllegalArgumentException.class,
             () -> storageHandler.configureInputJobProperties(tableDesc, new HashMap<>()));
     assertMessageHasKeysButNotValue(
-        exception,
-        "[ mapreduce.lib.hcat.job.info]",
-        "UNSET TBLPROPERTIES (<the keys listed above>)");
+        exception, "[ mapreduce.lib.hcat.job.info]", "(<the keys listed above>)");
   }
 
   @Test
@@ -125,7 +132,29 @@ public abstract class BigQueryStorageHandlerTestBase {
             "bq.time.partition.field", "ts", "bq.clustered.fields", "text", "comment", "hello");
     Map<String, String> jobProperties = new HashMap<>();
     storageHandler.configureInputJobProperties(tableDesc, jobProperties);
-    assertThat(jobProperties).isEmpty();
+    // Recorded so that BigQueryInputFormat accepts the job, including HCatalog jobs, which copy the
+    // job properties (but not the table properties) into the job configuration
+    assertThat(jobProperties)
+        .containsExactly(
+            "storage_handler",
+            "com.google.cloud.hive.bigquery.connector.BigQueryStorageHandler",
+            CredentialsDigest.DIGEST_KEY,
+            CredentialsDigest.compute(storageHandler.getConf()));
+  }
+
+  @Test
+  public void testConfigureOutputJobPropertiesRecordsStorageHandlerForHCatalog() {
+    BigQueryStorageHandlerBase storageHandler = createConfiguredStorageHandler();
+    // Takes the early-return path used when HCatalog configures the output committer
+    storageHandler.getConf().set("mapreduce.lib.hcatoutput.id", "123");
+    Map<String, String> jobProperties = new HashMap<>();
+    storageHandler.configureOutputJobProperties(createTableDesc(), jobProperties);
+    assertThat(jobProperties)
+        .containsExactly(
+            "storage_handler",
+            "com.google.cloud.hive.bigquery.connector.BigQueryStorageHandler",
+            CredentialsDigest.DIGEST_KEY,
+            CredentialsDigest.compute(storageHandler.getConf()));
   }
 
   @Test

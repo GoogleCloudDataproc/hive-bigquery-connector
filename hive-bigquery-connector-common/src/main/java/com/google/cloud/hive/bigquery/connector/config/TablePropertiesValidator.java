@@ -58,7 +58,8 @@ public final class TablePropertiesValidator {
           HiveBigQueryConfig.CREATE_TABLES_KEY,
           HiveBigQueryConfig.THIS_IS_AN_OUTPUT_JOB,
           HiveBigQueryConfig.QUERY_ID,
-          HCatalogUtils.HCAT_OUTPUT_SCHEMA);
+          HCatalogUtils.HCAT_OUTPUT_SCHEMA,
+          CredentialsDigest.DIGEST_KEY);
 
   private static final Pattern SAFE_TABLE_NAME =
       Pattern.compile("^[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)?$");
@@ -160,5 +161,21 @@ public final class TablePropertiesValidator {
             + " managed table, first run ALTER TABLE %s SET TBLPROPERTIES ('EXTERNAL'='TRUE') so"
             + " that dropping it doesn't delete the BigQuery data).",
         tableName, deniedKeys, sqlTableName, quotedKeys, sqlTableName);
+  }
+
+  /**
+   * Same as {@link #readWriteErrorMessage}, for Hive versions that don't allow any ALTER TABLE on
+   * non-native tables (Hive 1.x and 2.x), so it doesn't suggest ALTER TABLE statements.
+   */
+  public static String readWriteErrorMessageWithoutAlterTable(
+      String tableName, SortedSet<String> deniedKeys) {
+    return String.format(
+        "BigQuery table %s has table or SerDe properties that are not allowed for security"
+            + " reasons: %s. Credential and impersonation options must be set in the cluster"
+            + " configuration. This version of Hive doesn't allow ALTER TABLE on BigQuery tables,"
+            + " so ask an administrator to remove the properties directly in the Hive metastore,"
+            + " or to drop and recreate the table (dropping a managed table also deletes its"
+            + " BigQuery table).",
+        tableName, deniedKeys);
   }
 }

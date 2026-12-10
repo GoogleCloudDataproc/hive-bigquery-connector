@@ -16,6 +16,7 @@
 package com.google.cloud.hive.bigquery.connector.input;
 
 import com.google.cloud.bigquery.storage.v1.DataFormat;
+import com.google.cloud.hive.bigquery.connector.StorageHandlerCheck;
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConfig;
 import com.google.cloud.hive.bigquery.connector.input.arrow.ArrowRecordReader;
 import com.google.cloud.hive.bigquery.connector.input.avro.AvroRecordReader;
@@ -43,6 +44,8 @@ public class BigQueryInputFormat
    */
   @Override
   public InputSplit[] getSplits(JobConf jobConf, int numSplits) {
+    // Must run before anything builds credentials from, or deserializes, the job configuration
+    StorageHandlerCheck.checkAndClaimSplitConf(jobConf);
     if (HCatalogUtils.isHCatalogInputJob(jobConf)) {
       InputJobInfo inputJobInfo = HCatalogUtils.getHCatalogInputJobInfo(jobConf);
       HCatalogUtils.updateHadoopConfForHCatalog(jobConf, inputJobInfo.getTableInfo());
@@ -53,6 +56,14 @@ public class BigQueryInputFormat
   @Override
   public RecordReader<NullWritable, ObjectWritable> getRecordReader(
       InputSplit inputSplit, JobConf jobConf, Reporter reporter) {
+    // The split itself can only come from getSplits, which checked the storage handler (and, for
+    // fetch tasks, removed storage_handler from this same configuration). Here, only check that no
+    // other table changed the credential settings.
+    if (!(inputSplit instanceof BigQueryInputSplit)) {
+      throw new IllegalArgumentException(
+          "The BigQuery connector's input format can only read splits that it created");
+    }
+    StorageHandlerCheck.checkCredentialsDigest(jobConf);
     if (HCatalogUtils.isHCatalogInputJob(jobConf)) {
       InputJobInfo inputJobInfo = HCatalogUtils.getHCatalogInputJobInfo(jobConf);
       HCatalogUtils.updateHadoopConfForHCatalog(jobConf, inputJobInfo.getTableInfo());

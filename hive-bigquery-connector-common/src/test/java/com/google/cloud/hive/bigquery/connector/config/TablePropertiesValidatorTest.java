@@ -52,6 +52,7 @@ public class TablePropertiesValidatorTest {
       "...this.is.an.output.job...",
       "bq.connector.query.id",
       "hcat.output.schema",
+      "bq.connector.credentials.digest",
       // Mixed case
       "BQ.Access.Token",
       "Bq.Impersonation.Service.Account.For.User.bob",
@@ -210,6 +211,19 @@ public class TablePropertiesValidatorTest {
         .contains(
             "ALTER TABLE db.t UNSET TBLPROPERTIES ('bq.access.token',"
                 + " 'hive.bq.connector.test-force_1').");
+  }
+
+  @Test
+  public void testReadWriteErrorMessageWithoutAlterTable() {
+    TreeSet<String> deniedKeys = new TreeSet<>(Arrays.asList("bq.access.token", " bq.x"));
+    assertThat(TablePropertiesValidator.readWriteErrorMessageWithoutAlterTable("db.t", deniedKeys))
+        .isEqualTo(
+            "BigQuery table db.t has table or SerDe properties that are not allowed for security"
+                + " reasons: [ bq.x, bq.access.token]. Credential and impersonation options must"
+                + " be set in the cluster configuration. This version of Hive doesn't allow ALTER"
+                + " TABLE on BigQuery tables, so ask an administrator to remove the properties"
+                + " directly in the Hive metastore, or to drop and recreate the table (dropping a"
+                + " managed table also deletes its BigQuery table).");
   }
 
   @Test

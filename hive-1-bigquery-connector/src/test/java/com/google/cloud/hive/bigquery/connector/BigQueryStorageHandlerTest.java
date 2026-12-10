@@ -23,7 +23,7 @@ public class BigQueryStorageHandlerTest extends BigQueryStorageHandlerTestBase {
   }
 
   @Override
-  protected String getExpectedRemediationNote() {
-    return BigQueryStorageHandlerBase.NO_ALTER_TABLE_REMEDIATION_NOTE;
+  protected boolean hiveAllowsAlterTable() {
+    return false;
   }
 }

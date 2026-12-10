@@ -22,14 +22,21 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.reflect.Constructor;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.apache.hadoop.hive.conf.HiveConf;
 import org.apache.hadoop.hive.metastore.HiveMetaStoreClient;
 import org.apache.hadoop.hive.metastore.api.Table;
 import org.apache.hive.common.util.HiveVersionInfo;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 /**
  * Checks that table and SerDe properties can't override credentials, impersonation, or connector
@@ -167,14 +174,19 @@ public abstract class TablePropertiesSecurityIntegrationTestsBase extends Integr
     runBqQuery("INSERT `${dataset}." + TEST_TABLE_NAME + "` VALUES (123, 'hello')");
     setTablePropertyBypassingMetahook(TEST_TABLE_NAME, "bq.access.token", SECRET_VALUE);
 
-    // Reads and writes are rejected at query compile time
+    // Reads and writes are rejected at query compile time. Hive 1 and 2 don't allow any ALTER TABLE
+    // on non-native tables, so the error doesn't suggest one there.
     String expectedError =
         "BigQuery table default."
             + TEST_TABLE_NAME
             + " has table or SerDe properties that are not allowed for security reasons:"
-            + " [bq.access.token]. Ask an administrator to remove them: ALTER TABLE default."
-            + TEST_TABLE_NAME
-            + " UNSET TBLPROPERTIES ('bq.access.token')";
+            + " [bq.access.token]. "
+            + (isHive3OrLater()
+                ? "Ask an administrator to remove them: ALTER TABLE default."
+                    + TEST_TABLE_NAME
+                    + " UNSET TBLPROPERTIES ('bq.access.token')"
+                : "Credential and impersonation options must be set in the cluster configuration."
+                    + " This version of Hive doesn't allow ALTER TABLE on BigQuery tables");
     Throwable exception =
         assertThrows(
             RuntimeException.class, () -> runHiveQuery("SELECT * FROM " + TEST_TABLE_NAME));
@@ -200,10 +212,6 @@ public abstract class TablePropertiesSecurityIntegrationTestsBase extends Integr
     if (isHive3OrLater()) {
       runHiveQuery(unset);
     } else {
-      // Hive 1 and 2 don't allow any ALTER TABLE on non-native tables, which the error says
-      assertTrue(
-          message.contains("This version of Hive doesn't allow ALTER TABLE on BigQuery tables"),
-          message);
       exception = assertThrows(RuntimeException.class, () -> runHiveQuery(unset));
       message = getFullMessage(exception);
       assertTrue(
@@ -258,5 +266,205 @@ public abstract class TablePropertiesSecurityIntegrationTestsBase extends Integr
     assertFalse(message.contains(SECRET_VALUE), message);
     // Dropping the table still works
     runHiveQuery("DROP TABLE " + TEST_TABLE_NAME);
+  }
+
+  private static final String NATIVE_TABLE_NAME = "native_table";
+
+  private static final String TEXT_TABLE_NAME = "text_table";
+
+  private static final String STORAGE_HANDLER_REQUIRED_ERROR =
+      "The BigQuery connector's input format, output format, and SerDe can only be used by tables"
+          + " created with STORED BY"
+          + " 'com.google.cloud.hive.bigquery.connector.BigQueryStorageHandler'. Recreate the table"
+          + " with that clause.";
+
+  private static final String CREDENTIALS_CHANGED_ERROR =
+      "The job configuration's credential settings differ from those when the query was"
+          + " compiled, probably because another table in the query sets them as table"
+          + " properties: [bq.access.token.provider.fqcn]";
+
+  /** A class that doesn't exist: an error naming it proves the connector used the property. */
+  private static final String FAKE_TOKEN_PROVIDER = "com.example.DoesNotExist";
+
+  private static final String HIVE_INPUT_FORMAT = "org.apache.hadoop.hive.ql.io.HiveInputFormat";
+
+  private static final String COMBINE_HIVE_INPUT_FORMAT =
+      "org.apache.hadoop.hive.ql.io.CombineHiveInputFormat";
+
+  protected static Stream<Arguments> engineAndInputFormat() {
+    return Stream.of(
+        Arguments.of("mr", HIVE_INPUT_FORMAT),
+        Arguments.of("mr", COMBINE_HIVE_INPUT_FORMAT),
+        Arguments.of("tez", HIVE_INPUT_FORMAT),
+        Arguments.of("tez", COMBINE_HIVE_INPUT_FORMAT));
+  }
+
+  private void initHiveWithInputFormat(String engine, String inputFormat) {
+    System.getProperties().setProperty("hive.input.format", inputFormat);
+    initHive(engine);
+  }
+
+  private static Path createDataDir() throws Exception {
+    // A file in the table's directory keeps Hive from skipping the input format for an empty table
+    Path location = Files.createTempDirectory("native-table");
+    Files.write(location.resolve("data.txt"), "1,hello\n".getBytes(StandardCharsets.UTF_8));
+    return location;
+  }
+
+  /**
+   * Creates a regular (native) Hive table that names the connector's input or output format
+   * directly instead of using the storage handler, so none of the storage handler's checks run.
+   */
+  private void createNativeTable(String inputFormat, String outputFormat) throws Exception {
+    runHiveQuery(
+        String.join(
+            "\n",
+            "CREATE EXTERNAL TABLE " + NATIVE_TABLE_NAME + " (",
+            HIVE_TEST_TABLE_DDL,
+            ")",
+            "ROW FORMAT SERDE 'com.google.cloud.hive.bigquery.connector.BigQuerySerDe'",
+            "STORED AS INPUTFORMAT '" + inputFormat + "'",
+            "OUTPUTFORMAT '" + outputFormat + "'",
+            "LOCATION '" + createDataDir().toUri() + "'",
+            "TBLPROPERTIES (",
+            "  'bq.table'='${project}.${dataset}." + TEST_TABLE_NAME + "',",
+            "  'bq.access.token.provider.fqcn'='" + FAKE_TOKEN_PROVIDER + "'",
+            ")"));
+  }
+
+  /** Creates a regular text table whose table properties set a credential option. */
+  private void createTextTableWithCredentialProperty() throws Exception {
+    runHiveQuery(
+        String.join(
+            "\n",
+            "CREATE EXTERNAL TABLE " + TEXT_TABLE_NAME + " (",
+            HIVE_TEST_TABLE_DDL,
+            ")",
+            "ROW FORMAT DELIMITED FIELDS TERMINATED BY ','",
+            "LOCATION '" + createDataDir().toUri() + "'",
+            "TBLPROPERTIES ('bq.access.token.provider.fqcn'='" + FAKE_TOKEN_PROVIDER + "')"));
+  }
+
+  /**
+   * Hive 1 runs local MapReduce jobs in a child process, so the client only gets a generic error.
+   * The connector's message is then only in that process's logs.
+   */
+  private static boolean isGenericHive1MapReduceError(String engine, String message) {
+    return HiveVersionInfo.getVersion().startsWith("1.")
+        && engine.equals("mr")
+        && message.contains("return code 1 from org.apache.hadoop.hive.ql.exec.mr.MapRedTask")
+        && !message.contains(FAKE_TOKEN_PROVIDER);
+  }
+
+  private void assertQueryRejected(String engine, String query, String expectedError) {
+    Throwable exception = assertThrows(RuntimeException.class, () -> runHiveQuery(query));
+    String message = getFullMessage(exception);
+    assertTrue(
+        message.contains(expectedError) || isGenericHive1MapReduceError(engine, message), message);
+    assertFalse(message.contains(FAKE_TOKEN_PROVIDER), message);
+  }
+
+  /**
+   * Runs a query that also reads a table whose properties set a credential option. The query may
+   * succeed (if the other table's properties never reach the connector's configuration, as with
+   * Tez, which uses one configuration per vertex) or fail with the connector's error, but the
+   * connector must never use the other table's option.
+   */
+  private void assertQueryDoesNotUseOtherTableCredentials(
+      String engine, String query, String expectedError) {
+    try {
+      runHiveQuery(query);
+    } catch (RuntimeException exception) {
+      String message = getFullMessage(exception);
+      assertTrue(
+          message.contains(expectedError) || isGenericHive1MapReduceError(engine, message),
+          message);
+      assertFalse(message.contains(FAKE_TOKEN_PROVIDER), message);
+    }
+  }
+
+  @ParameterizedTest
+  @MethodSource(EXECUTION_ENGINE)
+  public void testNativeTableWithConnectorInputFormatIsRejected(String engine) throws Exception {
+    initHive(engine);
+    createBqTable(TEST_TABLE_NAME, BIGQUERY_TEST_TABLE_DDL);
+    createNativeTable(
+        "com.google.cloud.hive.bigquery.connector.input.BigQueryInputFormat",
+        "org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat");
+    // Simple fetch (no job)
+    assertQueryRejected(
+        engine, "SELECT * FROM " + NATIVE_TABLE_NAME, STORAGE_HANDLER_REQUIRED_ERROR);
+    // With a job
+    assertQueryRejected(
+        engine, "SELECT DISTINCT number FROM " + NATIVE_TABLE_NAME, STORAGE_HANDLER_REQUIRED_ERROR);
+  }
+
+  /**
+   * Reads a connector table and a native table that uses the connector's input format in the same
+   * query. With MapReduce, both tables' properties end up in the same job configuration.
+   */
+  @ParameterizedTest
+  @MethodSource("engineAndInputFormat")
+  public void testNativeTableWithConnectorInputFormatInUnionIsRejected(
+      String engine, String inputFormat) throws Exception {
+    initHiveWithInputFormat(engine, inputFormat);
+    createExternalTable(TEST_TABLE_NAME, HIVE_TEST_TABLE_DDL, BIGQUERY_TEST_TABLE_DDL);
+    createNativeTable(
+        "com.google.cloud.hive.bigquery.connector.input.BigQueryInputFormat",
+        "org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat");
+    String union = "SELECT * FROM (SELECT number FROM %s UNION ALL SELECT number FROM %s) u";
+    assertQueryRejected(
+        engine,
+        String.format(union, TEST_TABLE_NAME, NATIVE_TABLE_NAME),
+        STORAGE_HANDLER_REQUIRED_ERROR);
+    assertQueryRejected(
+        engine,
+        String.format(union, NATIVE_TABLE_NAME, TEST_TABLE_NAME),
+        STORAGE_HANDLER_REQUIRED_ERROR);
+  }
+
+  /**
+   * Reads a connector table and a regular text table whose table properties set a credential option
+   * in the same query.
+   */
+  @ParameterizedTest
+  @MethodSource("engineAndInputFormat")
+  public void testTextTableWithCredentialPropertyInUnion(String engine, String inputFormat)
+      throws Exception {
+    initHiveWithInputFormat(engine, inputFormat);
+    createExternalTable(TEST_TABLE_NAME, HIVE_TEST_TABLE_DDL, BIGQUERY_TEST_TABLE_DDL);
+    createTextTableWithCredentialProperty();
+    String union = "SELECT * FROM (SELECT number FROM %s UNION ALL SELECT number FROM %s) u";
+    assertQueryDoesNotUseOtherTableCredentials(
+        engine, String.format(union, TEST_TABLE_NAME, TEXT_TABLE_NAME), CREDENTIALS_CHANGED_ERROR);
+    assertQueryDoesNotUseOtherTableCredentials(
+        engine, String.format(union, TEXT_TABLE_NAME, TEST_TABLE_NAME), CREDENTIALS_CHANGED_ERROR);
+  }
+
+  /** Writes to a connector table from a text table whose properties set a credential option. */
+  @ParameterizedTest
+  @MethodSource(EXECUTION_ENGINE)
+  public void testWriteFromTextTableWithCredentialProperty(String engine) throws Exception {
+    initHive(engine);
+    createExternalTable(TEST_TABLE_NAME, HIVE_TEST_TABLE_DDL, BIGQUERY_TEST_TABLE_DDL);
+    createTextTableWithCredentialProperty();
+    assertQueryDoesNotUseOtherTableCredentials(
+        engine,
+        String.format(
+            "INSERT INTO %s SELECT number, text FROM %s", TEST_TABLE_NAME, TEXT_TABLE_NAME),
+        CREDENTIALS_CHANGED_ERROR);
+  }
+
+  @Test
+  public void testNativeTableWithConnectorOutputFormatIsRejected() throws Exception {
+    initHive();
+    createBqTable(TEST_TABLE_NAME, BIGQUERY_TEST_TABLE_DDL);
+    createNativeTable(
+        "org.apache.hadoop.mapred.TextInputFormat",
+        "com.google.cloud.hive.bigquery.connector.output.BigQueryOutputFormat");
+    assertQueryRejected(
+        getDefaultExecutionEngine(),
+        "INSERT INTO " + NATIVE_TABLE_NAME + " VALUES (1, 'hello')",
+        STORAGE_HANDLER_REQUIRED_ERROR);
   }
 }

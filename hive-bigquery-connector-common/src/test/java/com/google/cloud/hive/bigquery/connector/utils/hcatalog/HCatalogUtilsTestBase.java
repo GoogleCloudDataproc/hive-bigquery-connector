@@ -293,13 +293,31 @@ public abstract class HCatalogUtilsTestBase {
   }
 
   @Test
-  public void testIsAllowedHandlesArrays() {
-    assertThat(HCatalogObjectInputStream.isAllowed("[B")).isTrue();
-    assertThat(HCatalogObjectInputStream.isAllowed("[[I")).isTrue();
-    assertThat(HCatalogObjectInputStream.isAllowed("[Ljava.lang.Integer;")).isTrue();
+  public void testIsAllowedRejectsArrays() {
     assertThat(HCatalogObjectInputStream.isAllowed("java.lang.Integer")).isTrue();
+    assertThat(HCatalogObjectInputStream.isAllowed("[B")).isFalse();
+    assertThat(HCatalogObjectInputStream.isAllowed("[[I")).isFalse();
+    assertThat(HCatalogObjectInputStream.isAllowed("[Ljava.lang.Integer;")).isFalse();
     assertThat(HCatalogObjectInputStream.isAllowed("[L" + Gadget.class.getName() + ";")).isFalse();
     assertThat(HCatalogObjectInputStream.isAllowed(Gadget.class.getName())).isFalse();
-    assertThat(HCatalogObjectInputStream.isAllowed("[Xjava.lang.Integer")).isFalse();
+  }
+
+  @Test
+  public void testRejectsArrayNestedInAllowedClass() throws IOException {
+    Properties properties = new Properties();
+    properties.put("key", new byte[] {1, 2, 3});
+    String serialized = HCatUtil.serialize(properties);
+    RuntimeException exception =
+        assertThrows(
+            RuntimeException.class,
+            () ->
+                HCatalogUtils.getHCatalogInputJobInfo(
+                    confWith(HCatConstants.HCAT_KEY_JOB_INFO, serialized)));
+    assertThat(exception)
+        .hasMessageThat()
+        .isEqualTo(
+            "Failed to deserialize HCatalog input job info configuration property"
+                + " (mapreduce.lib.hcat.job.info): [B; Class not allowed in HCatalog job info"
+                + " objects");
   }
 }

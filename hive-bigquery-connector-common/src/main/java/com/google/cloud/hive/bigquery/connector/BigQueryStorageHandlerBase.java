@@ -24,6 +24,7 @@ import com.google.cloud.bigquery.connector.common.BigQueryConnectorException.Inv
 import com.google.cloud.bigquery.connector.common.BigQueryCredentialsSupplier;
 import com.google.cloud.bigquery.connector.common.BigQueryUtil;
 import com.google.cloud.bigquery.connector.common.ComparisonResult;
+import com.google.cloud.hive.bigquery.connector.config.CredentialsDigest;
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConfig;
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConnectorModule;
 import com.google.cloud.hive.bigquery.connector.config.TablePropertiesValidator;
@@ -48,6 +49,7 @@ import java.util.SortedSet;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.hive.conf.HiveConf;
 import org.apache.hadoop.hive.conf.HiveConf.ConfVars;
+import org.apache.hadoop.hive.metastore.api.hive_metastoreConstants;
 import org.apache.hadoop.hive.ql.hooks.ExecuteWithHookContext;
 import org.apache.hadoop.hive.ql.metadata.HiveException;
 import org.apache.hadoop.hive.ql.metadata.HiveStorageHandler;
@@ -207,38 +209,47 @@ public abstract class BigQueryStorageHandlerBase
   }
 
   /**
-   * Appended to the error for tables with denied properties, on Hive versions that don't allow
-   * ALTER TABLE on non-native tables at all (Hive 1.x and 2.x reject even UNSET TBLPROPERTIES).
+   * Returns the error for a table that has denied properties. Hive versions that don't allow ALTER
+   * TABLE on non-native tables (Hive 1.x and 2.x) override this so it doesn't suggest ALTER TABLE.
    */
-  protected static final String NO_ALTER_TABLE_REMEDIATION_NOTE =
-      " This version of Hive doesn't allow ALTER TABLE on BigQuery tables, so instead remove the"
-          + " properties directly in the Hive metastore, or drop and recreate the table (dropping a"
-          + " managed table also deletes its BigQuery table).";
-
-  /** Returns a note appended to the error for tables with denied properties. */
-  protected String getDeniedTablePropertiesRemediationNote() {
-    return "";
+  protected String getDeniedTablePropertiesMessage(String tableName, SortedSet<String> deniedKeys) {
+    return TablePropertiesValidator.readWriteErrorMessage(tableName, deniedKeys);
   }
 
   /**
-   * Fails the query if the table has properties that must only come from the cluster configuration.
-   * Hive calls the configure*JobProperties methods at compile time on HiveServer2, before it copies
-   * the table properties into the job configuration, so this blocks those properties on every read
-   * and write path. On executors, a table property can't be told apart from a cluster setting.
+   * Fails the query if the table has properties that must only come from the cluster configuration,
+   * then records the connector's storage handler and a digest of the credential settings (see
+   * {@link CredentialsDigest}) in the job properties.
+   *
+   * <p>Hive calls the configure*JobProperties methods at compile time on HiveServer2, before it
+   * copies the table properties into the job configuration. On executors, a table property can't be
+   * told apart from a cluster setting. Tables that name the connector's input or output format
+   * directly, without the storage handler, skip this method: BigQueryInputFormat and
+   * BigQueryOutputFormat refuse to run for them (see {@link StorageHandlerCheck}). HCatalog doesn't
+   * copy the table properties into the job configuration, but it does copy the job properties,
+   * which is why the storage handler is also recorded there.
    */
-  protected void assertNoDeniedTableProperties(TableDesc tableDesc) {
+  protected void validateTableAndRecordJobProperties(
+      TableDesc tableDesc, Map<String, String> jobProperties) {
     SortedSet<String> deniedKeys =
         TablePropertiesValidator.findDeniedKeys(tableDesc.getProperties());
     if (!deniedKeys.isEmpty()) {
       throw new IllegalArgumentException(
-          TablePropertiesValidator.readWriteErrorMessage(tableDesc.getTableName(), deniedKeys)
-              + getDeniedTablePropertiesRemediationNote());
+          getDeniedTablePropertiesMessage(tableDesc.getTableName(), deniedKeys));
+    }
+    if (jobProperties != null) {
+      jobProperties.put(
+          hive_metastoreConstants.META_TABLE_STORAGE, StorageHandlerCheck.STORAGE_HANDLER_CLASS);
+      // conf is the session's configuration, before Hive adds any table's properties to it. Hive
+      // applies job properties after table properties, so another table in the query can't
+      // override this. See CredentialsDigest.
+      jobProperties.put(CredentialsDigest.DIGEST_KEY, CredentialsDigest.compute(conf));
     }
   }
 
   @Override
   public void configureOutputJobProperties(TableDesc tableDesc, Map<String, String> jobProperties) {
-    assertNoDeniedTableProperties(tableDesc);
+    validateTableAndRecordJobProperties(tableDesc, jobProperties);
     Properties tableProperties = tableDesc.getProperties();
 
     // Special treatment for HCatalog
@@ -333,7 +344,7 @@ public abstract class BigQueryStorageHandlerBase
 
   @Override
   public void configureInputJobProperties(TableDesc tableDesc, Map<String, String> jobProperties) {
-    assertNoDeniedTableProperties(tableDesc);
+    validateTableAndRecordJobProperties(tableDesc, jobProperties);
     // Special case for HCatalog
     if (tableDesc.getJobProperties() != null
         && tableDesc.getJobProperties().containsKey(HCatConstants.HCAT_KEY_JOB_INFO)) {
