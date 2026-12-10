@@ -22,6 +22,7 @@ import com.google.cloud.bigquery.storage.v1.ReadRowsRequest;
 import com.google.cloud.bigquery.storage.v1.ReadSession;
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConfig;
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConnectorModule;
+import com.google.cloud.hive.bigquery.connector.utils.hive.HiveUtils;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableList;
 import com.google.inject.Guice;
@@ -183,43 +184,10 @@ public class BigQueryInputSplit extends HiveInputSplit implements Writable {
     // BigQuery column names are case insensitive, hive colum names are lower cased
     columnNames.replaceAll(String::toLowerCase);
 
-    Set<String> selectedFields;
-    String engine = HiveConf.getVar(jobConf, HiveConf.ConfVars.HIVE_EXECUTION_ENGINE);
-    if (engine.equals("mr")) {
-      // To-Do: a workaround for HIVE-27115, remove when fix available.
-      List<String> neededFields = getMRColumnProject(jobConf);
-      selectedFields =
-          neededFields.isEmpty() ? new HashSet<>(columnNames) : new HashSet<>(neededFields);
-    } else {
-      selectedFields =
-          new HashSet<>(Arrays.asList(ColumnProjectionUtils.getReadColumnNames(jobConf)));
-    }
-
-    // Fix the BigQuery pseudo columns, if present, as Hive uses lowercase column names
-    // whereas BigQuery expects the uppercase names.
-    boolean found =
-        selectedFields.remove(HiveBigQueryConfig.PARTITION_TIME_PSEUDO_COLUMN.toLowerCase());
-    if (found) {
-      selectedFields.add(HiveBigQueryConfig.PARTITION_TIME_PSEUDO_COLUMN);
-    }
-    found = selectedFields.remove(HiveBigQueryConfig.PARTITION_DATE_PSEUDO_COLUMN.toLowerCase());
-    if (found) {
-      selectedFields.add(HiveBigQueryConfig.PARTITION_DATE_PSEUDO_COLUMN);
-    }
+    Set<String> selectedFields = getSelectedFields(jobConf, columnNames);
 
     // If possible, translate filters to be compatible with BigQuery
-    String serializedFilterExpr = jobConf.get(TableScanDesc.FILTER_EXPR_CONF_STR);
-    ExprNodeGenericFuncDesc filterExpr;
-    Optional<String> filter = Optional.empty();
-    if (serializedFilterExpr != null) {
-      filterExpr = SerializationUtilities.deserializeExpression(serializedFilterExpr);
-      LOG.info("filter expression: {}", filterExpr);
-      ExprNodeGenericFuncDesc translatedFilterExpr =
-          (ExprNodeGenericFuncDesc) BigQueryFilters.translateFilters(filterExpr, jobConf);
-      if (translatedFilterExpr != null) {
-        filter = Optional.of(translatedFilterExpr.getExprString());
-      }
-    }
+    Optional<String> filter = translateSerializedFilter(jobConf);
 
     LOG.info(
         "Create readSession for {}, selectedFields={}, filter={}",
@@ -293,24 +261,48 @@ public class BigQueryInputSplit extends HiveInputSplit implements Writable {
     return hiveSplitSize;
   }
 
-  // This is a workaround for HIVE-27115, used in MR mode.
-  private static List<String> getMRColumnProject(JobConf jobConf) {
-    String dir = jobConf.get("mapreduce.input.fileinputformat.inputdir");
-    Path path = new Path(dir);
-    try {
-      MapWork mapWork = org.apache.hadoop.hive.ql.exec.Utilities.getMapWork(jobConf);
-      if (mapWork == null
-          || mapWork.getPathToAliases() == null
-          || mapWork.getPathToAliases().isEmpty()) {
-        return Collections.emptyList();
+  static Set<String> getSelectedFields(JobConf jobConf, List<String> columnNames) {
+    Set<String> selectedFields;
+    String engine = HiveConf.getVar(jobConf, HiveConf.ConfVars.HIVE_EXECUTION_ENGINE);
+    if ("mr".equalsIgnoreCase(engine) && HiveUtils.isMRJob(jobConf)) {
+      // Hive's HiveInputFormat.getSplits has a bug (HIVE-27115) where
+      // hive.io.file.readcolumn.names holds the next table's columns when multiple tables share a
+      // map work on MR. Reading the query plan back via Utilities.getMapWork(jobConf) is unsafe
+      // because jobConf can carry another table's plan keys (hive.exec.plan, hive.rpc.query.plan),
+      // so select all columns for MR jobs instead. Fetch tasks and Tez still prune columns.
+      selectedFields = new HashSet<>(columnNames);
+    } else {
+      String[] readColumnNames = ColumnProjectionUtils.getReadColumnNames(jobConf);
+      if (readColumnNames.length == 0 && ColumnProjectionUtils.isReadAllColumns(jobConf)) {
+        selectedFields = new HashSet<>(columnNames);
+      } else {
+        selectedFields = new HashSet<>(Arrays.asList(readColumnNames));
       }
-      String alias = mapWork.getPathToAliases().get(path).get(0);
-      TableScanDesc tableScanDesc = (TableScanDesc) mapWork.getAliasToWork().get(alias).getConf();
-      return tableScanDesc.getNeededColumns();
-    } catch (Exception e) {
-      LOG.warn("Not able to find column project from plan for {}", dir);
-      return Collections.emptyList();
     }
+    // Fix the BigQuery pseudo columns, if present, as Hive uses lowercase column names
+    // whereas BigQuery expects the uppercase names.
+    if (selectedFields.remove(HiveBigQueryConfig.PARTITION_TIME_PSEUDO_COLUMN.toLowerCase())) {
+      selectedFields.add(HiveBigQueryConfig.PARTITION_TIME_PSEUDO_COLUMN);
+    }
+    if (selectedFields.remove(HiveBigQueryConfig.PARTITION_DATE_PSEUDO_COLUMN.toLowerCase())) {
+      selectedFields.add(HiveBigQueryConfig.PARTITION_DATE_PSEUDO_COLUMN);
+    }
+    return selectedFields;
+  }
+
+  static Optional<String> translateSerializedFilter(JobConf jobConf) {
+    String serializedFilterExpr = jobConf.get(TableScanDesc.FILTER_EXPR_CONF_STR);
+    if (serializedFilterExpr != null && !serializedFilterExpr.isEmpty()) {
+      ExprNodeGenericFuncDesc filterExpr =
+          SerializationUtilities.deserializeExpression(serializedFilterExpr);
+      LOG.info("filter expression: {}", filterExpr);
+      ExprNodeGenericFuncDesc translatedFilterExpr =
+          (ExprNodeGenericFuncDesc) BigQueryFilters.translateFilters(filterExpr, jobConf);
+      if (translatedFilterExpr != null) {
+        return Optional.of(translatedFilterExpr.getExprString());
+      }
+    }
+    return Optional.empty();
   }
 
   // Use reflection to avoid depending on un-shaded Guava ImmutableSet from

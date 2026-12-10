@@ -89,6 +89,12 @@ public class CredentialsDigestTest {
         "mapreduce.job.credentials.json",
         "mapreduce.job.credentials.binary",
         "hive.execution.engine",
+        // Set by Hive after compile time
+        "hive.io.filter.expr.serialized",
+        "hive.exec.plan",
+        "hive.rpc.query.plan",
+        "hive.query.id",
+        "hadoop.tmp.dir",
         // Set by the storage handler itself on job configurations, after compile time
         "fs.gs.auth.type",
         "fs.gs.auth.access.token.provider",

@@ -33,6 +33,18 @@ public class HiveUtils {
     return HiveConf.getVar(conf, HiveConf.ConfVars.HIVEQUERYID);
   }
 
+  /**
+   * Returns true if this configuration is for a MapReduce job rather than a fetch task (which has
+   * no serialized query plan).
+   */
+  public static boolean isMRJob(JobConf job) {
+    if (job == null) {
+      return false;
+    }
+    String plan = HiveConf.getVar(job, HiveConf.ConfVars.PLAN);
+    return plan != null && !plan.isEmpty();
+  }
+
   public static String getDbTableName(org.apache.hadoop.hive.metastore.api.Table table) {
     return table.getDbName() + "." + table.getTableName();
   }

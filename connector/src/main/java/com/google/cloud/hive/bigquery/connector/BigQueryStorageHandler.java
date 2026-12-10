@@ -44,6 +44,7 @@ import org.apache.hadoop.hive.ql.metadata.HiveStoragePredicateHandler;
 import org.apache.hadoop.hive.ql.plan.ExprNodeDesc;
 import org.apache.hadoop.hive.ql.plan.ExprNodeGenericFuncDesc;
 import org.apache.hadoop.hive.ql.plan.TableDesc;
+import org.apache.hadoop.hive.ql.plan.TableScanDesc;
 import org.apache.hadoop.hive.ql.security.authorization.DefaultHiveAuthorizationProvider;
 import org.apache.hadoop.hive.ql.security.authorization.HiveAuthorizationProvider;
 import org.apache.hadoop.hive.ql.stats.Partish;
@@ -161,9 +162,17 @@ public class BigQueryStorageHandler implements HiveStoragePredicateHandler, Hive
    * compile time, before any split or task is created and before Hive copies the table properties
    * into the job configuration, where they can no longer be told apart from cluster settings.
    */
-  private static void validateTableProperties(TableDesc tableDesc) {
+  private static void validateTableProperties(TableDesc tableDesc, boolean allowClearedFilter) {
     Properties tableProperties = tableDesc.getProperties();
     SortedSet<String> deniedKeys = TablePropertiesValidator.findDeniedKeys(tableProperties);
+    if (allowClearedFilter
+        && tableProperties != null
+        && tableDesc.getJobSecrets() != null
+        && "true".equals(tableDesc.getJobSecrets().get(CredentialsDigest.SPLIT_CLAIM_KEY))
+        && "".equals(tableProperties.getProperty(TableScanDesc.FILTER_EXPR_CONF_STR))) {
+      // A previous compile-time call on this same TableDesc cleared the filter key below.
+      deniedKeys.remove(TableScanDesc.FILTER_EXPR_CONF_STR);
+    }
     if (!deniedKeys.isEmpty()) {
       String tableName =
           tableProperties == null ? tableDesc.getTableName() : tableProperties.getProperty("name");
@@ -174,7 +183,7 @@ public class BigQueryStorageHandler implements HiveStoragePredicateHandler, Hive
 
   @Override
   public void configureOutputJobProperties(TableDesc tableDesc, Map<String, String> jobProperties) {
-    validateTableProperties(tableDesc);
+    validateTableProperties(tableDesc, /* allowClearedFilter= */ false);
     // Hive applies the output table's job properties after its table properties, and other tables
     // in the query can only fill in missing keys, so they can't override this. See
     // CredentialsDigest.
@@ -200,7 +209,16 @@ public class BigQueryStorageHandler implements HiveStoragePredicateHandler, Hive
 
   @Override
   public void configureInputJobProperties(TableDesc tableDesc, Map<String, String> jobProperties) {
-    validateTableProperties(tableDesc);
+    validateTableProperties(tableDesc, /* allowClearedFilter= */ true);
+    // Clear any serialized filter left in a shared MR/Tez JobConf by another table when
+    // HiveInputFormat skips pushFilters (for example, on a self-join where aliases.size() > 1).
+    // HiveInputFormat.addSplitsForGroup copies tableDesc.getProperties() unconditionally before
+    // pushFilters, whereas FetchOperator copies it fill-only after pushFilters, so legitimate
+    // WHERE filters are preserved on both paths.
+    Properties tableProperties = tableDesc.getProperties();
+    if (tableProperties != null) {
+      tableProperties.setProperty(TableScanDesc.FILTER_EXPR_CONF_STR, "");
+    }
   }
 
   /**

@@ -70,12 +70,48 @@ public class TablePropertiesValidatorTest {
         "hadoop.security.credential.provider.path",
         "mapreduce.job.credentials.json",
         "mapreduce.job.credentials.binary",
+        "hive.io.filter.expr.serialized",
+        "hive.io.filter.text",
+        "hive.io.filter.object",
+        "hive.security.authorization.manager",
+        "hive.security.authenticator.manager",
+        "hadoop.security.authentication",
+        "hive.added.jars",
+        "hive.added.files",
+        "hive.added.archives",
+        "hive.exec.plan",
+        "hive.rpc.query.plan",
+        "has.map.work",
+        "has.reduce.work",
+        "sarg.pushdown",
+        "hive.aux.jars.path",
+        "hive.reloadable.aux.jars.path",
+        "hive.jar.path",
+        "hive.jar.directory",
+        "hive.exec.pre.hooks",
+        "hive.exec.post.hooks",
+        "hive.exec.failure.hooks",
+        "hive.exec.driver.run.hooks",
+        "hive.query.lifetime.hooks",
+        "hive.semantic.analyzer.hook",
+        "hive.io.exception.handlers",
+        "hive.execution.engine",
+        "mapred.output.committer.class",
+        "mapreduce.outputcommitter.class",
+        "hive.tez.mapreduce.output.committer.class",
+        "hadoop.tmp.dir",
+        "hive.query.id",
+        "io.serializations",
+        "io.compression.codecs",
         // Mixed case
         "BQ.Credentials.Key",
         "Bq.Access.Token",
         "BQ.IMPERSONATION.SERVICE.ACCOUNT.FOR.USER.bob",
         "MapReduce.Lib.HCat.Job.Info",
-        "BQ.OUTPUT.TABLES"
+        "BQ.OUTPUT.TABLES",
+        "Hive.Io.Filter.Expr.Serialized",
+        "Hive.Exec.Plan",
+        "Hadoop.Tmp.Dir"
       })
   public void testDeniedKeys(String key) {
     assertTrue(TablePropertiesValidator.isDenied(key));
@@ -95,7 +131,9 @@ public class TablePropertiesValidatorTest {
         "bq.access.token\t",
         "\u0001bq.credentials.key",
         " BQ.Impersonation.service.account.for.user.bob",
-        "\n bq.output.tables \r"
+        "\n bq.output.tables \r",
+        " hive.io.filter.expr.serialized",
+        "\thive.exec.plan "
       })
   public void testDeniedKeysWithSurroundingWhitespace(String key) {
     assertTrue(TablePropertiesValidator.isDenied(key));

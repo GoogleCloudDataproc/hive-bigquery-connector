@@ -139,6 +139,53 @@ public class BigQueryStorageHandlerTest {
   }
 
   @Test
+  public void testConfigureInputJobPropertiesRejectsFilterAndPlanKeys() {
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                createHandler()
+                    .configureInputJobProperties(
+                        createTableDesc(
+                            "hive.io.filter.expr.serialized",
+                            "hive.exec.plan",
+                            "hive.rpc.query.plan"),
+                        new HashMap<>()));
+    assertRejected(e, "[hive.exec.plan, hive.io.filter.expr.serialized, hive.rpc.query.plan]");
+  }
+
+  @Test
+  public void testConfigureInputJobPropertiesClearsSerializedFilterForSharedJobConf()
+      throws Exception {
+    TableDesc tableDesc = createTableDesc("comment");
+    BigQueryStorageHandler handler = createHandler();
+    Map<String, String> jobProperties = new HashMap<>();
+    Map<String, String> jobSecrets = new HashMap<>();
+    handler.configureInputJobProperties(tableDesc, jobProperties);
+    handler.configureInputJobCredentials(tableDesc, jobSecrets);
+    tableDesc.setJobProperties(jobProperties);
+    tableDesc.setJobSecrets(jobSecrets);
+
+    // A repeated compile-time call on the same TableDesc still succeeds.
+    handler.configureInputJobProperties(tableDesc, new HashMap<>());
+
+    // In HiveInputFormat.addSplitsForGroup (MR/Tez), copyTablePropertiesToConf overwrites any
+    // filter another table left in the shared JobConf (for example, on a self-join where
+    // pushFilters is skipped).
+    JobConf sharedMrConf = new JobConf(false);
+    sharedMrConf.set("hive.io.filter.expr.serialized", "attacker-kryo-payload");
+    org.apache.hadoop.hive.ql.exec.Utilities.copyTablePropertiesToConf(tableDesc, sharedMrConf);
+    assertEquals("", sharedMrConf.get("hive.io.filter.expr.serialized"));
+
+    // In FetchOperator, copyTableJobPropertiesToConf runs after pushFilters and is fill-only, so a
+    // legitimate WHERE filter set by Hive is preserved.
+    JobConf fetchConf = new JobConf(false);
+    fetchConf.set("hive.io.filter.expr.serialized", "legit-where-filter");
+    org.apache.hadoop.hive.ql.exec.Utilities.copyTableJobPropertiesToConf(tableDesc, fetchConf);
+    assertEquals("legit-where-filter", fetchConf.get("hive.io.filter.expr.serialized"));
+  }
+
+  @Test
   public void testConfigureInputJobPropertiesAllowsRegularProperties() {
     Map<String, String> jobProperties = new HashMap<>();
     createHandler().configureInputJobProperties(createTableDesc("comment"), jobProperties);

@@ -46,9 +46,13 @@ public final class TablePropertiesValidator {
           // proxies, and classes (fs.gs.auth.*, fs.gs.storage.root.url, fs.<scheme>.impl, ...)
           "fs.",
           "google.cloud.", // GCS connector credentials, endpoints, and proxies
+          "hadoop.security.", // credential providers, auth, and security managers
           "mapreduce.lib.hcat", // HCatalog job info (serialized Java objects)
           "mapreduce.job.credentials.", // files Hadoop loads into the job's credentials
-          "hive.bq.connector."); // connector test hooks
+          "hive.bq.connector.", // connector test hooks
+          "hive.io.filter.", // serialized Kryo filter expressions and objects
+          "hive.security.", // Hive authorization and authentication managers
+          "hive.added."); // jars, files, and archives added to task classpaths
 
   /**
    * Matched case-insensitively against whole table and SerDe property names. Some of these keys
@@ -61,9 +65,33 @@ public final class TablePropertiesValidator {
           HiveBigQueryConfig.THIS_IS_AN_OUTPUT_JOB,
           "bq.connector.query.id",
           "hcat.output.schema",
-          "hadoop.security.credential.provider.path",
           CredentialsDigest.DIGEST_KEY,
-          CredentialsDigest.SPLIT_CLAIM_KEY);
+          CredentialsDigest.SPLIT_CLAIM_KEY,
+          // Query plan, deserialization, code/JAR loading, hooks, and work-dir path keys
+          "hive.exec.plan",
+          "hive.rpc.query.plan",
+          "has.map.work",
+          "has.reduce.work",
+          "sarg.pushdown",
+          "hive.aux.jars.path",
+          "hive.reloadable.aux.jars.path",
+          "hive.jar.path",
+          "hive.jar.directory",
+          "hive.exec.pre.hooks",
+          "hive.exec.post.hooks",
+          "hive.exec.failure.hooks",
+          "hive.exec.driver.run.hooks",
+          "hive.query.lifetime.hooks",
+          "hive.semantic.analyzer.hook",
+          "hive.io.exception.handlers",
+          "hive.execution.engine",
+          "mapred.output.committer.class",
+          "mapreduce.outputcommitter.class",
+          "hive.tez.mapreduce.output.committer.class",
+          "hadoop.tmp.dir",
+          "hive.query.id",
+          "io.serializations",
+          "io.compression.codecs");
 
   private static final Pattern SAFE_TABLE_NAME =
       Pattern.compile("^[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)?$");
