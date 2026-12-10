@@ -672,4 +672,205 @@ public class TablePropertiesSecurityIntegrationTests extends IntegrationTestsBas
             .get(0)
             .getLongValue());
   }
+
+  /**
+   * Serialized Kryo filter and query plan keys must be rejected on BigQuery tables both at CREATE
+   * time and when reading an existing table modified directly in the metastore.
+   */
+  @Test
+  public void testCreateAndReadTableWithFilterAndPlanKeysRejected() throws Exception {
+    initHive();
+    for (String key :
+        new String[] {"hive.io.filter.expr.serialized", "hive.exec.plan", "hive.rpc.query.plan"}) {
+      Throwable e =
+          assertThrows(
+              RuntimeException.class,
+              () ->
+                  createHiveTable(
+                      TEST_TABLE_NAME, HIVE_TEST_TABLE_DDL, true, "'" + key + "'='payload'", null));
+      String messages = allMessages(e);
+      assertTrue(messages.contains(CREATE_REJECTED), messages);
+      assertTrue(messages.contains("[" + key + "]"), messages);
+    }
+
+    // Direct metastore write bypassing the MetaHook: FetchTask must reject before deserializing
+    createConnectorTableWithData();
+    alterTableWithoutHook(
+        TEST_TABLE_NAME,
+        table -> table.getParameters().put("hive.io.filter.expr.serialized", "not-valid-kryo"));
+    Throwable e =
+        assertThrows(
+            RuntimeException.class, () -> runHiveQuery("SELECT * FROM " + TEST_TABLE_NAME));
+    String messages = allMessages(e);
+    assertTrue(
+        messages.contains(READ_WRITE_REJECTED + ": [hive.io.filter.expr.serialized]"), messages);
+  }
+
+  /**
+   * On MapReduce, another table in the same query can place hive.io.filter.expr.serialized or plan
+   * keys into the shared JobConf (via checkOutputSpecs or earlier split computation). On a
+   * self-join Hive skips pushFilters, so BigQueryStorageHandler must clear the filter key and
+   * BigQueryInputSplit must not deserialize plans via Utilities.getMapWork.
+   */
+  @Test
+  public void testCrossTableSelfJoinFilterAndPlanKeysDoNotDeserialize() throws Exception {
+    hive.setHiveConfValue("hive.auto.convert.join", "false");
+    initHive("mr");
+    createConnectorTableWithData();
+    runHiveQuery(
+        String.join(
+            "\n",
+            "CREATE TABLE " + TEXT_TABLE_NAME + " (",
+            HIVE_TEST_TABLE_DDL,
+            ")",
+            "STORED AS INPUTFORMAT '" + NonCombinableTextInputFormat.class.getName() + "'",
+            "OUTPUTFORMAT 'org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat'",
+            "TBLPROPERTIES (",
+            "  'hive.io.filter.expr.serialized'='not-valid-kryo',",
+            "  'hive.rpc.query.plan'='true',",
+            "  'hive.exec.plan'='/nonexistent-evil-plan',",
+            "  'has.map.work'='true'",
+            ")"));
+    addFileToTable(TEXT_TABLE_NAME, "123\u0001hello\n");
+
+    // Self-join writing into the tainting text table: checkOutputSpecs copies the text table's
+    // filter & plan keys into the job conf before getSplits runs with tableScan == null.
+    runHiveQuery(
+        String.join(
+            "\n",
+            "INSERT INTO " + TEXT_TABLE_NAME,
+            "SELECT a.number, b.text FROM " + TEST_TABLE_NAME + " a",
+            "JOIN " + TEST_TABLE_NAME + " b ON a.number = b.number"));
+
+    // Common join reading the tainting text table first in the same MR map work
+    List<Object[]> rows = runHiveQuery(join(TEXT_TABLE_NAME, TEST_TABLE_NAME));
+    assertFalse(rows.isEmpty());
+  }
+
+  /**
+   * A BigQuery view table with its own viewsEnabled/materialization* table properties and a
+   * destination BigQuery table with table-level write properties must work on both MR and Tez
+   * (including FetchTask, aggregate jobs, and reduce-side indirect writes).
+   */
+  @ParameterizedTest
+  @MethodSource(EXECUTION_ENGINE)
+  public void testViewTableWithMaterializationPropertiesAndIndirectWrite(String engine) {
+    hive.setHiveConfValue("viewsEnabled", "false");
+    initHive(engine);
+    createConnectorTableWithData();
+    createOrReplaceLogicalView(dataset, TEST_TABLE_NAME, TEST_VIEW_NAME);
+    createHiveTable(
+        TEST_VIEW_NAME,
+        HIVE_TEST_VIEW_DDL,
+        true,
+        "'viewsEnabled'='true',"
+            + " 'materializationProject'='${project}',"
+            + " 'materializationDataset'='${dataset}'",
+        null);
+
+    // Fetch task (copyTableJobPropertiesToConf)
+    List<Object[]> rows = runHiveQuery("SELECT * FROM " + TEST_VIEW_NAME);
+    assertArrayEquals(new Object[] {new Object[] {123L, "hello"}}, rows.toArray());
+
+    // Full MR / Tez job (copyTablePropertiesToConf + getRecordReader)
+    rows = runHiveQuery("SELECT number, COUNT(*) FROM " + TEST_VIEW_NAME + " GROUP BY number");
+    assertArrayEquals(new Object[] {new Object[] {123L, 1L}}, rows.toArray());
+
+    // Write from the view table into a BigQuery table that sets bq.write.method=indirect and a
+    // table-level bq.temp.gcs.path (session bq.temp.gcs.path wins on fill-only write overlay).
+    // ORDER BY forces a reduce stage on MR to exercise GCSConnectorAccessTokenProvider there too.
+    createBqTable(ANOTHER_TEST_TABLE_NAME, BIGQUERY_ANOTHER_TEST_TABLE_DDL);
+    createHiveTable(
+        ANOTHER_TEST_TABLE_NAME,
+        HIVE_ANOTHER_TEST_TABLE_DDL,
+        true,
+        "'bq.write.method'='indirect', 'bq.temp.gcs.path'='gs://unused-table-bucket/tmp'",
+        null);
+    runHiveQuery(
+        "INSERT INTO "
+            + ANOTHER_TEST_TABLE_NAME
+            + " SELECT number, text FROM "
+            + TEST_VIEW_NAME
+            + " ORDER BY number");
+    assertEquals(
+        1L,
+        runBqQuery("SELECT COUNT(*) FROM `${dataset}." + ANOTHER_TEST_TABLE_NAME + "`")
+            .getValues()
+            .iterator()
+            .next()
+            .get(0)
+            .getLongValue());
+  }
+
+  /**
+   * Another table in the query must not inject materialization properties into a BigQuery read on
+   * either MapReduce or Tez.
+   */
+  @ParameterizedTest
+  @MethodSource(EXECUTION_ENGINE)
+  public void testOtherTableCannotInjectMaterializationProperties(String engine) throws Exception {
+    hive.setHiveConfValue("hive.auto.convert.join", "false");
+    initHive(engine);
+    createConnectorTableWithData();
+    createTaintingTextTable(
+        new String[] {
+          "viewsEnabled",
+          "true",
+          "materializationProject",
+          "attacker-project",
+          "materializationDataset",
+          "attacker_dataset"
+        });
+
+    // Map-only INSERT INTO text_table SELECT ... FROM bq_table: checkOutputSpecs (MR) and
+    // TezTask.checkOutputSpec (Tez) copy text_table's properties before BigQuery splits/readers.
+    assertQueryFails(
+        "INSERT INTO " + TEXT_TABLE_NAME + " SELECT number, text FROM " + TEST_TABLE_NAME,
+        CREDENTIALS_CHANGED);
+
+    // On MR, reading text_table before bq_table in the same map work also taints newjob.
+    if (engine.equals("mr")) {
+      assertQueryFails(union(TEXT_TABLE_NAME, TEST_TABLE_NAME), CREDENTIALS_CHANGED);
+    }
+  }
+
+  /**
+   * Another table in the query must not inject write-mode or connector hook properties into a
+   * BigQuery write.
+   */
+  @ParameterizedTest
+  @MethodSource(EXECUTION_ENGINE)
+  public void testOtherTableCannotInjectWriteMethodOrHookProperties(String engine)
+      throws Exception {
+    initHive(engine);
+    createExternalTable(TEST_TABLE_NAME, HIVE_TEST_TABLE_DDL, BIGQUERY_TEST_TABLE_DDL);
+    String insert =
+        "INSERT INTO "
+            + TEST_TABLE_NAME
+            + " SELECT number, text FROM "
+            + TEXT_TABLE_NAME
+            + " WHERE number > 0";
+    String[][] taintingSets = {
+      {"bq.write.method", "indirect", "bq.write.at.least.once", "true"},
+      {"hive.bq.connector.injected.hook", "true"}
+    };
+    long expectedRows = 0;
+    for (String[] tainting : taintingSets) {
+      createTaintingTextTable(tainting);
+      if (engine.equals("mr")) {
+        assertQueryFails(insert, CREDENTIALS_CHANGED);
+      } else {
+        runHiveQuery(insert);
+        expectedRows++;
+      }
+      assertEquals(
+          expectedRows,
+          runBqQuery("SELECT COUNT(*) FROM `${dataset}." + TEST_TABLE_NAME + "`")
+              .getValues()
+              .iterator()
+              .next()
+              .get(0)
+              .getLongValue());
+    }
+  }
 }
