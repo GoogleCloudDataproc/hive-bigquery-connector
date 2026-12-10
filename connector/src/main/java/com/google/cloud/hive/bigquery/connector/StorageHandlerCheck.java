@@ -121,14 +121,18 @@ public final class StorageHandlerCheck {
    * HADOOP_TOKEN_FILE_LOCATION environment variable (MapReduce), or removes it (Tez).
    */
   static boolean hasUntrustedCredentialsFiles(Configuration conf) {
+    return hasUntrustedCredentialsFiles(conf, System.getenv("HADOOP_TOKEN_FILE_LOCATION"));
+  }
+
+  static boolean hasUntrustedCredentialsFiles(Configuration conf, String expectedTokenFile) {
     if (conf.get(CREDENTIALS_JSON_KEY) != null) {
       return true;
     }
     String binary = conf.get(CREDENTIALS_BINARY_KEY);
-    return binary != null && !binary.equals(System.getenv("HADOOP_TOKEN_FILE_LOCATION"));
+    return binary != null && !binary.equals(expectedTokenFile);
   }
 
-  static void checkNoCredentialsFiles(Configuration conf) {
+  public static void checkNoCredentialsFiles(Configuration conf) {
     if (hasUntrustedCredentialsFiles(conf)) {
       throw new IllegalArgumentException(credentialsFilesErrorMessage());
     }
@@ -173,16 +177,29 @@ public final class StorageHandlerCheck {
    * compiled with.
    */
   public static void checkGcsAccessTokenProviderConf(Configuration conf) {
-    // Secrets planted from a credentials file can't be trusted, so fall back to the write digest.
+    // On read-BQ-write-GCS MapReduce tasks under Kerberos, mapreduce.job.credentials.binary
+    // legitimately differs from the task's HADOOP_TOKEN_FILE_LOCATION (just as in
+    // getRecordReader); splits were already vetted in checkAndClaimSplitConf. Still reject
+    // mapreduce.job.credentials.json, which Hive never sets.
     // Use Scope.CREDENTIALS (the shared cluster-only subset) for the read secret so reduce tasks in
     // MR jobs reading a view with table-level materialization properties still pass even though
-    // job.xml doesn't carry the input table's properties.
-    if (conf instanceof JobConf
-        && !hasUntrustedCredentialsFiles(conf)
-        && getSecret((JobConf) conf, CredentialsDigest.DIGEST_KEY) != null) {
-      String expected = getSecret((JobConf) conf, CredentialsDigest.DIGEST_KEY);
-      CredentialsDigest.verify(conf, expected, CredentialsDigest.Scope.CREDENTIALS);
-    } else {
+    // job.xml doesn't carry the input table's properties. When a write digest is also present,
+    // verify both so a planted secret cannot bypass the output table's write digest.
+    boolean hasTrustedReadSecret =
+        conf instanceof JobConf
+            && conf.get(CREDENTIALS_JSON_KEY) == null
+            && getSecret((JobConf) conf, CredentialsDigest.DIGEST_KEY) != null;
+    boolean hasWriteDigest = conf.getRaw(CredentialsDigest.DIGEST_KEY) != null;
+    if (!hasTrustedReadSecret && !hasWriteDigest) {
+      throw new IllegalArgumentException(errorMessage());
+    }
+    if (hasTrustedReadSecret) {
+      CredentialsDigest.verify(
+          conf,
+          getSecret((JobConf) conf, CredentialsDigest.DIGEST_KEY),
+          CredentialsDigest.Scope.CREDENTIALS);
+    }
+    if (hasWriteDigest) {
       checkWriteCredentialsDigest(conf);
     }
   }

@@ -55,6 +55,7 @@ public class BigQueryOutputFormat
   private org.apache.hadoop.mapred.RecordWriter<NullWritable, Writable> createRecordWriter(
       JobConf jobConf, String hmsDbTableName) throws IOException {
     JobDetails jobDetails = JobDetails.readJobDetailsFile(jobConf, hmsDbTableName);
+    StorageHandlerCheck.check(jobDetails.getTableProperties());
     String writeMethod =
         HiveBigQueryConfig.getWriteMethod(jobConf, jobDetails.getTableProperties());
     if (writeMethod.equals(HiveBigQueryConfig.WRITE_METHOD_INDIRECT)) {
@@ -87,6 +88,6 @@ public class BigQueryOutputFormat
 
   @Override
   public void checkOutputSpecs(FileSystem fileSystem, JobConf jobConf) throws IOException {
-    // Do nothing
+    StorageHandlerCheck.checkNoCredentialsFiles(jobConf);
   }
 }

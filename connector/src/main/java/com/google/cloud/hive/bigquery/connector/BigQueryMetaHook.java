@@ -326,13 +326,14 @@ public class BigQueryMetaHook extends DefaultHiveMetaHook {
           throw new MetaException("CTAS currently not supported in Tez mode for BigQuery table.");
         }
         JobDetails jobDetails = JobDetails.readJobDetailsFile(conf, hmsDbTableName);
+        StorageHandlerCheck.check(jobDetails.getTableProperties());
         jobDetails.setBigquerySchema(tableSchema);
 
         if (opts.getWriteMethod().equals(HiveBigQueryConfig.WRITE_METHOD_INDIRECT)) {
           configJobDetailsForIndirectWrite(opts, jobDetails, tableSchema, injector);
         }
-        Path queryTempOutputPath = JobUtils.getQueryTempOutputPath(conf, opts);
-        jobDetails.setJobTempOutputPath(new Path(queryTempOutputPath, hmsDbTableName));
+        jobDetails.setJobTempOutputPath(
+            JobUtils.getTableTempOutputPath(conf, opts, hmsDbTableName));
         JobDetails.writeJobDetailsFile(conf, jobDetailsFilePath, jobDetails);
       }
     } catch (IOException e) {
@@ -390,6 +391,7 @@ public class BigQueryMetaHook extends DefaultHiveMetaHook {
     } catch (IOException e) {
       throw new RuntimeException(e);
     }
+    StorageHandlerCheck.check(jobDetails.getTableProperties());
 
     TableId destTableId =
         BigQueryUtil.parseTableId(tableParameters.get(HiveBigQueryConfig.TABLE_KEY));
@@ -434,8 +436,7 @@ public class BigQueryMetaHook extends DefaultHiveMetaHook {
     } else {
       configJobDetailsForIndirectWrite(opts, jobDetails, bigQuerySchema, injector);
     }
-    Path queryTempOutputPath = JobUtils.getQueryTempOutputPath(conf, opts);
-    jobDetails.setJobTempOutputPath(new Path(queryTempOutputPath, hmsDbTableName));
+    jobDetails.setJobTempOutputPath(JobUtils.getTableTempOutputPath(conf, opts, hmsDbTableName));
     JobDetails.writeJobDetailsFile(conf, jobDetailsFilePath, jobDetails);
   }
 

@@ -532,7 +532,7 @@ public class StorageHandlerCheckTest {
 
   @ParameterizedTest
   @ValueSource(strings = {"mapreduce.job.credentials.json", "mapreduce.job.credentials.binary"})
-  public void testGetSplitsRefusesCredentialsFiles(String key) {
+  public void testGetSplitsAndCheckOutputSpecsRefuseCredentialsFiles(String key) {
     // Hadoop would load secrets from this file, so the claim and digest can't be trusted
     JobConf jobConf = readJobConf(compileConf());
     jobConf.set(key, "/tmp/planted-secrets");
@@ -542,13 +542,117 @@ public class StorageHandlerCheckTest {
                 IllegalArgumentException.class,
                 () -> new BigQueryInputFormat().getSplits(jobConf, 1))
             .getMessage());
-    // The GCS access token provider doesn't trust the secrets either
-    Configuration providerConf = readJobConf(compileConf("bq.access.token", "not-a-real-token"));
-    providerConf.set(key, "/tmp/planted-secrets");
+    assertEquals(
+        CREDENTIALS_FILES,
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> new BigQueryOutputFormat().checkOutputSpecs(null, jobConf))
+            .getMessage());
+  }
+
+  @Test
+  public void testHasUntrustedCredentialsFilesMatchesExpectedTokenFile() {
+    Configuration conf = new Configuration(false);
+    assertFalse(StorageHandlerCheck.hasUntrustedCredentialsFiles(conf, null));
+    conf.set("mapreduce.job.credentials.binary", "/var/run/tokens");
+    assertFalse(StorageHandlerCheck.hasUntrustedCredentialsFiles(conf, "/var/run/tokens"));
+    assertTrue(StorageHandlerCheck.hasUntrustedCredentialsFiles(conf, "/other/tokens"));
+    assertTrue(StorageHandlerCheck.hasUntrustedCredentialsFiles(conf, null));
+    conf.set("mapreduce.job.credentials.json", "/tmp/secrets.json");
+    assertTrue(StorageHandlerCheck.hasUntrustedCredentialsFiles(conf, "/var/run/tokens"));
+  }
+
+  @Test
+  public void testGcsAccessTokenProviderCredentialsFilesOnReadTasks() {
+    // On Kerberos MR tasks, mapreduce.job.credentials.binary holds the HS2 token file path while
+    // the task's HADOOP_TOKEN_FILE_LOCATION points to its own container tokens. Read-BQ-write-GCS
+    // tasks must still work.
+    Configuration readTaskWithBinary =
+        readJobConf(compileConf("bq.access.token", "not-a-real-token"));
+    readTaskWithBinary.set("mapreduce.job.credentials.binary", "/hs2/delegation-tokens");
+    new GCSConnectorAccessTokenProvider().setConf(readTaskWithBinary);
+
+    // mapreduce.job.credentials.json is never set by Hive and is still rejected
+    Configuration readTaskWithJson =
+        readJobConf(compileConf("bq.access.token", "not-a-real-token"));
+    readTaskWithJson.set("mapreduce.job.credentials.json", "/tmp/planted-secrets.json");
     assertStorageHandlerRequired(
         assertThrows(
             IllegalArgumentException.class,
-            () -> new GCSConnectorAccessTokenProvider().setConf(providerConf)));
+            () -> new GCSConnectorAccessTokenProvider().setConf(readTaskWithJson)));
+
+    // If a write digest is present too, a forged read secret cannot bypass write-digest checks
+    Configuration sessionConf = compileConf("bq.access.token", "not-a-real-token");
+    JobConf tamperedWrite = writeJobConf(sessionConf);
+    tamperedWrite.set("fs.gs.storage.root.url", "http://127.0.0.1:1/");
+    // Forge a read secret matching the tampered configuration (as if loaded via .binary)
+    addSecret(
+        tamperedWrite,
+        CredentialsDigest.DIGEST_KEY,
+        CredentialsDigest.compute(tamperedWrite, CredentialsDigest.Scope.CREDENTIALS));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new GCSConnectorAccessTokenProvider().setConf(tamperedWrite));
+  }
+
+  @Test
+  public void testGetHiveRecordWriterRejectsJobDetailsWithoutStorageHandler(@TempDir File tempDir)
+      throws Exception {
+    Configuration baseConf = compileConf();
+    baseConf.set("hive.query.id", "query123");
+    baseConf.set("hadoop.tmp.dir", tempDir.getAbsolutePath());
+    JobConf jobConf = writeJobConf(baseConf);
+    writeJobDetails(jobConf, tempDir, "default.mytable", false);
+    assertStorageHandlerRequired(
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                new BigQueryOutputFormat()
+                    .getHiveRecordWriter(
+                        jobConf,
+                        null,
+                        Writable.class,
+                        false,
+                        outputTableProperties("storage_handler"),
+                        null)));
+  }
+
+  @Test
+  public void testCommitJobRejectsPathTraversalInOutputTables(@TempDir File tempDir) {
+    JobConf jobConf = new JobConf(false);
+    jobConf.set("hive.query.id", "query123");
+    jobConf.set("hadoop.tmp.dir", tempDir.getAbsolutePath());
+    jobConf.set(HiveBigQueryConfig.OUTPUT_TABLES_KEY, "../escape");
+    jobConf.set(
+        CredentialsDigest.DIGEST_KEY,
+        CredentialsDigest.compute(jobConf, CredentialsDigest.Scope.WRITE));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new BigQueryOutputCommitter()
+                .commitJob(new JobContextImpl(jobConf, new JobID("test", 1))));
+  }
+
+  @Test
+  public void testPreInsertTableRejectsJobDetailsWithoutStorageHandler(@TempDir File tempDir)
+      throws Exception {
+    Configuration conf = compileConf("bq.access.token", "not-a-real-token");
+    conf.set("hive.query.id", "query123");
+    conf.set("hadoop.tmp.dir", tempDir.getAbsolutePath());
+    writeJobDetails(new JobConf(conf), tempDir, "default.mytable", false);
+
+    org.apache.hadoop.hive.metastore.api.Table table =
+        new org.apache.hadoop.hive.metastore.api.Table();
+    table.setDbName("default");
+    table.setTableName("mytable");
+    java.util.Map<String, String> params = new java.util.HashMap<>();
+    params.put("bq.table", "myproject.mydataset.mytable");
+    table.setParameters(params);
+
+    assertStorageHandlerRequired(
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> new BigQueryMetaHook(conf).preInsertTable(table, false)));
   }
 
   /** Writes job details for an indirect write and returns its temporary output directory. */

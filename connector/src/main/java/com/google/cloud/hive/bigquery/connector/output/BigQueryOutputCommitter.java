@@ -83,7 +83,7 @@ public class BigQueryOutputCommitter extends OutputCommitter {
       JobDetails jobDetails;
       try {
         jobDetails = JobDetails.readJobDetailsFile(jobConf, hmsDbTableName);
-      } catch (Exception e) {
+      } catch (IOException e) {
         // TO-DO: should we abort the job?
         LOG.warn("JobDetails not found for table {}, skip it", hmsDbTableName);
         continue;
@@ -119,8 +119,8 @@ public class BigQueryOutputCommitter extends OutputCommitter {
       JobDetails jobDetails;
       try {
         jobDetails = JobDetails.readJobDetailsFile(jobConf, hmsDbTableName);
-      } catch (Exception e) {
-        LOG.warn("JobDetails not found for table {}, skip it", hmsDbTableName);
+      } catch (IOException | IllegalArgumentException e) {
+        LOG.warn("JobDetails not found or invalid for table {}, skip it", hmsDbTableName);
         continue;
       }
       try {
