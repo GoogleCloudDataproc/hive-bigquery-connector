@@ -24,9 +24,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
 import java.util.function.Consumer;
+import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.hive.metastore.HiveMetaStoreClient;
 import org.apache.hadoop.hive.metastore.api.Table;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 
 /**
  * Credential, impersonation, and connector-internal options must not be accepted from table or
@@ -247,5 +250,88 @@ public class TablePropertiesSecurityIntegrationTests extends IntegrationTestsBas
     runHiveQuery("DESCRIBE FORMATTED " + TEST_TABLE_NAME);
     runHiveQuery("DROP TABLE " + TEST_TABLE_NAME);
     assertTrue(runHiveQuery("SHOW TABLES").isEmpty());
+  }
+
+  private static final String NATIVE_TABLE_NAME = "native_test";
+
+  private static final String STORAGE_HANDLER_REQUIRED =
+      "The BigQuery connector's input format, output format, and SerDe can only be used by tables"
+          + " created with STORED BY"
+          + " 'com.google.cloud.hive.bigquery.connector.BigQueryStorageHandler'";
+
+  /**
+   * Creates a native table (no STORED BY) that names the connector's classes directly, so that none
+   * of the storage handler's checks run. The token provider class doesn't exist: a
+   * ClassNotFoundException for it would mean the connector used the table property.
+   */
+  void createNativeTable(String inputFormat, String outputFormat) {
+    runHiveQuery(
+        String.join(
+            "\n",
+            "CREATE TABLE " + NATIVE_TABLE_NAME + " (",
+            HIVE_TEST_TABLE_DDL,
+            ")",
+            "ROW FORMAT SERDE 'com.google.cloud.hive.bigquery.connector.BigQuerySerDe'",
+            "STORED AS INPUTFORMAT '" + inputFormat + "'",
+            "OUTPUTFORMAT '" + outputFormat + "'",
+            "TBLPROPERTIES (",
+            "  'bq.table'='${project}.${dataset}." + TEST_TABLE_NAME + "',",
+            "  'bq.access.token.provider.fqcn'='com.example.DoesNotExist'",
+            ")"));
+  }
+
+  /** Hive skips reading a native table whose directory is empty, so add a file. */
+  void addFileToNativeTable() throws Exception {
+    HiveMetaStoreClient client = new HiveMetaStoreClient(hive.getHiveConf());
+    try {
+      Path location = new Path(client.getTable("default", NATIVE_TABLE_NAME).getSd().getLocation());
+      try (java.io.OutputStream out =
+          location.getFileSystem(hive.getHiveConf()).create(new Path(location, "data"))) {
+        out.write("1\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+      }
+    } finally {
+      client.close();
+    }
+  }
+
+  static void assertStorageHandlerRequired(Throwable e) {
+    String messages = allMessages(e);
+    assertTrue(messages.contains(STORAGE_HANDLER_REQUIRED), messages);
+    assertFalse(messages.contains("com.example.DoesNotExist"), messages);
+  }
+
+  @ParameterizedTest
+  @MethodSource(EXECUTION_ENGINE)
+  public void testNativeTableCannotReadThroughConnector(String engine) throws Exception {
+    initHive(engine);
+    createBqTable(TEST_TABLE_NAME, BIGQUERY_TEST_TABLE_DDL);
+    createNativeTable(
+        "com.google.cloud.hive.bigquery.connector.input.BigQueryInputFormat",
+        "org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat");
+    addFileToNativeTable();
+    // Fetch task
+    assertStorageHandlerRequired(
+        assertThrows(
+            RuntimeException.class, () -> runHiveQuery("SELECT * FROM " + NATIVE_TABLE_NAME)));
+    // Map-reduce or Tez job
+    assertStorageHandlerRequired(
+        assertThrows(
+            RuntimeException.class,
+            () ->
+                runHiveQuery(
+                    "SELECT number, COUNT(*) FROM " + NATIVE_TABLE_NAME + " GROUP BY number")));
+  }
+
+  @Test
+  public void testNativeTableCannotWriteThroughConnector() {
+    initHive();
+    createBqTable(TEST_TABLE_NAME, BIGQUERY_TEST_TABLE_DDL);
+    createNativeTable(
+        "org.apache.hadoop.mapred.TextInputFormat",
+        "com.google.cloud.hive.bigquery.connector.output.BigQueryOutputFormat");
+    assertStorageHandlerRequired(
+        assertThrows(
+            RuntimeException.class,
+            () -> runHiveQuery("INSERT INTO " + NATIVE_TABLE_NAME + " VALUES (123, 'hello')")));
   }
 }

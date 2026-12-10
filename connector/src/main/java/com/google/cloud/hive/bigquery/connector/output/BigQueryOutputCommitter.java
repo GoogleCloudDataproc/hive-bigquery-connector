@@ -16,6 +16,7 @@
 package com.google.cloud.hive.bigquery.connector.output;
 
 import com.google.cloud.hive.bigquery.connector.JobDetails;
+import com.google.cloud.hive.bigquery.connector.StorageHandlerCheck;
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConfig;
 import com.google.cloud.hive.bigquery.connector.output.direct.DirectOutputCommitter;
 import com.google.cloud.hive.bigquery.connector.output.indirect.IndirectOutputCommitter;
@@ -36,6 +37,8 @@ public class BigQueryOutputCommitter extends OutputCommitter {
   private static final Logger LOG = LoggerFactory.getLogger(BigQueryOutputCommitter.class);
 
   public static void commit(Configuration conf, JobDetails jobDetails) throws IOException {
+    // The job details' table properties come from the output table's descriptor.
+    StorageHandlerCheck.check(jobDetails.getTableProperties());
     HiveBigQueryConfig opts = HiveBigQueryConfig.from(conf, jobDetails.getTableProperties());
     String writeMethod = opts.getWriteMethod();
     // Pick the appropriate OutputCommitter (direct or indirect) based on the
@@ -83,6 +86,12 @@ public class BigQueryOutputCommitter extends OutputCommitter {
         jobDetails = JobDetails.readJobDetailsFile(jobConf, hmsDbTableName);
       } catch (Exception e) {
         LOG.warn("JobDetails not found for table {}, skip it", hmsDbTableName);
+        continue;
+      }
+      try {
+        StorageHandlerCheck.check(jobDetails.getTableProperties());
+      } catch (IllegalArgumentException e) {
+        LOG.warn("Not aborting table {}: {}", hmsDbTableName, e.getMessage());
         continue;
       }
       HiveBigQueryConfig opts = HiveBigQueryConfig.from(jobConf, jobDetails.getTableProperties());

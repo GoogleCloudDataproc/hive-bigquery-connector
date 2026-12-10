@@ -16,6 +16,7 @@
 package com.google.cloud.hive.bigquery.connector.output;
 
 import com.google.cloud.hive.bigquery.connector.JobDetails;
+import com.google.cloud.hive.bigquery.connector.StorageHandlerCheck;
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConfig;
 import com.google.cloud.hive.bigquery.connector.output.direct.DirectRecordWriter;
 import com.google.cloud.hive.bigquery.connector.output.indirect.IndirectAvroRecordWriter;
@@ -44,6 +45,12 @@ public class BigQueryOutputFormat
   public org.apache.hadoop.mapred.RecordWriter<NullWritable, Writable> getRecordWriter(
       FileSystem fileSystem, JobConf jobConf, String hmsDbTableName, Progressable progressable)
       throws IOException {
+    StorageHandlerCheck.check(jobConf);
+    return createRecordWriter(jobConf, hmsDbTableName);
+  }
+
+  private org.apache.hadoop.mapred.RecordWriter<NullWritable, Writable> createRecordWriter(
+      JobConf jobConf, String hmsDbTableName) throws IOException {
     JobDetails jobDetails = JobDetails.readJobDetailsFile(jobConf, hmsDbTableName);
     String writeMethod =
         HiveBigQueryConfig.getWriteMethod(jobConf, jobDetails.getTableProperties());
@@ -63,11 +70,14 @@ public class BigQueryOutputFormat
       Properties properties,
       Progressable progressable)
       throws IOException {
+    // Hive passes the output table's properties here. The job configuration may instead hold the
+    // properties of an input table, so it can't be used to check the output table.
+    StorageHandlerCheck.check(properties);
     String hmsDbTableName = properties.getProperty("name");
     if (hmsDbTableName == null) {
       throw new RuntimeException("properties do have have hive table name");
     }
-    return (RecordWriter) getRecordWriter(null, jobConf, hmsDbTableName, null);
+    return (RecordWriter) createRecordWriter(jobConf, hmsDbTableName);
   }
 
   @Override
