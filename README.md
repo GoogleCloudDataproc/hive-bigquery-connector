@@ -642,59 +642,6 @@ There are multiple options to override the default behavior and to provide custo
   with the `bq.access.token` configuration property. You can generate an access token by running
   `gcloud auth application-default print-access-token`.
 
-### Security
-
-Set credential and impersonation properties only in the cluster configuration (for example,
-`hive-site.xml` or Dataproc cluster properties). The connector rejects tables whose `TBLPROPERTIES`
-or `SERDEPROPERTIES` contain any of the following, because anyone who can create or alter a table
-could otherwise choose the credentials used by everyone who queries it. Keys are matched ignoring
-case and leading or trailing whitespace:
-
-* Keys that start with `bq.credentials.`, `bq.access.token`, `bq.impersonation.`, `bq.work.dir.`,
-  `fs.`, `google.cloud.`, `mapreduce.lib.hcat`, `mapreduce.job.credentials.`, or
-  `hive.bq.connector.`. This covers the GCS connector's credentials, endpoints, proxies, and file
-  system classes, and files that Hadoop loads credentials from.
-* `hadoop.security.credential.provider.path`
-* The connector's internal keys `bq.output.tables`, `bq.create.tables`,
-  `...this.is.an.output.job...`, `bq.connector.query.id`, `hcat.output.schema`,
-  `bq.connector.credentials.digest`, and `bq.connector.split.claim`
-
-`CREATE TABLE` and `ALTER TABLE ... SET TBLPROPERTIES` fail if they set any of these keys. Reads and
-writes of an existing table that has them fail with an error that lists the keys. To fix such a
-table, remove the keys with `ALTER TABLE ... UNSET TBLPROPERTIES (...)`. `SERDEPROPERTIES` can't be
-unset, so drop and recreate the table instead. For a managed table, first run
-`ALTER TABLE ... SET TBLPROPERTIES ('EXTERNAL'='TRUE')` so that dropping it doesn't delete the
-BigQuery table.
-
-The connector also fails a query if another table in it (for example, a table that doesn't use the
-BigQuery storage handler) sets credential properties as table properties. To detect this, it
-compares the credential, GCS connector (`fs.gs.*` and `google.cloud.*`), and work directory
-properties in the job configuration with those that HiveServer2 had when it compiled the query. So
-keep these properties the same in the HiveServer2 and worker configurations, and don't add any of
-them (for example, `bq.credentials.key`, `fs.gs.encryption.key`, or
-`google.cloud.auth.service.account.json.keyfile`) to `hive.conf.hidden.list`: Hive blanks hidden
-properties in job configurations, so such queries fail.
-
-For the same reason, the connector refuses to read tables in jobs whose configuration sets
-`mapreduce.job.credentials.json`, or a `mapreduce.job.credentials.binary` file other than the
-`HADOOP_TOKEN_FILE_LOCATION` environment variable. Launchers that set
-`mapreduce.job.credentials.binary` themselves (for example, Oozie) may also make tasks that only
-read BigQuery tables fail when they access GCS with the connector's credentials.
-
-If a write job fails before the connector can clean up, temporary files of the `indirect` write
-method may remain in `bq.temp.gcs.path`. Consider a GCS lifecycle rule on that location to delete
-old files.
-
-To keep end users from changing these properties with `SET` statements, we also recommend that you:
-
-* Enable SQL standard based authorization or Apache Ranger in HiveServer2, so that users can only
-  `SET` properties that match `hive.security.authorization.sqlstd.confwhitelist`.
-* Add the credential and impersonation properties to `hive.conf.restricted.list`. Hive 3.x matches
-  this list by prefix. Hive 1.x and 2.x match whole names only, so per-user and per-group
-  impersonation properties can't be covered there.
-* Set a JVM-wide deserialization filter with `-Djdk.serialFilter` as defense in depth for HCatalog
-  jobs, which deserialize Java objects from the job configuration.
-
 ## Known issues and limitations
 
 * The `UPDATE`, `MERGE`, and `DELETE`, and `ALTER TABLE` statements are currently not supported.
