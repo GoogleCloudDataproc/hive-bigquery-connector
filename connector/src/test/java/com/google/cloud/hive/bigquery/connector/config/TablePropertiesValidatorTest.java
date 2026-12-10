@@ -54,6 +54,7 @@ public class TablePropertiesValidatorTest {
         "...this.is.an.output.job...",
         "bq.connector.query.id",
         "hcat.output.schema",
+        "bq.connector.credentials.digest",
         // Mixed case
         "BQ.Credentials.Key",
         "Bq.Access.Token",

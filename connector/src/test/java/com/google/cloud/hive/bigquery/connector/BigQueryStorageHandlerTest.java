@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.google.cloud.hive.bigquery.connector.config.CredentialsDigest;
 import com.google.cloud.hive.bigquery.connector.input.BigQueryInputFormat;
 import com.google.cloud.hive.bigquery.connector.output.BigQueryOutputFormat;
 import java.util.HashMap;
@@ -101,10 +102,31 @@ public class BigQueryStorageHandlerTest {
   }
 
   @Test
+  public void testConfigureInputJobPropertiesRecordsCredentialsDigest() {
+    BigQueryStorageHandler handler = createHandler();
+    handler.getConf().set("bq.impersonation.service.account", "sa@example.iam.gserviceaccount.com");
+    Map<String, String> jobProperties = new HashMap<>();
+    handler.configureInputJobProperties(createTableDesc("comment"), jobProperties);
+    // setConf adds the GCS connector settings before the digest is computed
+    assertEquals(
+        CredentialsDigest.compute(handler.getConf()),
+        jobProperties.get("bq.connector.credentials.digest"));
+    assertTrue(
+        jobProperties
+            .get("bq.connector.credentials.digest")
+            .matches(
+                "[0-9a-f]{64}:(.*,)?bq.impersonation.service.account,"
+                    + "(.*,)?fs.gs.auth.access.token.provider,"
+                    + "fs.gs.auth.access.token.provider.impl,fs.gs.auth.type(,.*)?"),
+        jobProperties.toString());
+  }
+
+  @Test
   public void testConfigureInputJobPropertiesAllowsRegularProperties() {
     Map<String, String> jobProperties = new HashMap<>();
     createHandler().configureInputJobProperties(createTableDesc("comment"), jobProperties);
-    assertTrue(jobProperties.isEmpty());
+    assertEquals(
+        java.util.Collections.singleton("bq.connector.credentials.digest"), jobProperties.keySet());
   }
 
   @Test

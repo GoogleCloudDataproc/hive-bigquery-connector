@@ -15,6 +15,7 @@
  */
 package com.google.cloud.hive.bigquery.connector;
 
+import com.google.cloud.hive.bigquery.connector.config.CredentialsDigest;
 import java.util.Properties;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.hive.metastore.api.hive_metastoreConstants;
@@ -71,6 +72,31 @@ public final class StorageHandlerCheck {
     if (!isBigQueryStorageHandler(storageHandler)) {
       throw new IllegalArgumentException(errorMessage());
     }
+  }
+
+  /**
+   * Throws unless the job configuration's credential settings match the digest the storage handler
+   * recorded at compile time. A missing digest means the storage handler wasn't called for the
+   * table, so it gets the same error as a missing storage handler.
+   */
+  public static void checkCredentialsDigest(Configuration jobConf) {
+    if (!CredentialsDigest.isPresent(jobConf)) {
+      throw new IllegalArgumentException(errorMessage());
+    }
+    CredentialsDigest.verify(jobConf);
+  }
+
+  /**
+   * Checks a job configuration before computing input splits, then removes its storage_handler
+   * property. Hive's HiveInputFormat passes one configuration to the input format of every table a
+   * map work reads, adding each table's properties in turn and never removing any. Removing the
+   * property makes sure a later table without the storage handler can't reuse this table's value.
+   * The next BigQuery table sets it again from its own properties.
+   */
+  public static void checkAndClaimSplitConf(Configuration jobConf) {
+    check(jobConf);
+    jobConf.unset(STORAGE_HANDLER_KEY);
+    checkCredentialsDigest(jobConf);
   }
 
   static String errorMessage() {

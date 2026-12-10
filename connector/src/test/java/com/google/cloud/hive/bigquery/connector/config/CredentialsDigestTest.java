@@ -1,0 +1,133 @@
+/*
+ * Copyright 2026 Google Inc. All Rights Reserved.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *       http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.google.cloud.hive.bigquery.connector.config;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import org.apache.hadoop.conf.Configuration;
+import org.junit.jupiter.api.Test;
+
+public class CredentialsDigestTest {
+
+  private static Configuration conf(String... keyValues) {
+    Configuration conf = new Configuration(false);
+    for (int i = 0; i < keyValues.length; i += 2) {
+      conf.set(keyValues[i], keyValues[i + 1]);
+    }
+    return conf;
+  }
+
+  @Test
+  public void testComputeCoversOnlyCredentialKeys() {
+    String digest =
+        CredentialsDigest.compute(
+            conf(
+                "bq.access.token", "t",
+                "bq.impersonation.service.account.for.user.bob", "sa1",
+                "fs.gs.auth.type", "ACCESS_TOKEN_PROVIDER",
+                "google.cloud.auth.service.account.enable", "true",
+                "bq.credentials.file", "/k.json",
+                "BQ.Access.Token.Provider.FQCN", "c",
+                "bq.table", "p.d.t",
+                "hive.execution.engine", "tez"));
+    assertTrue(digest.matches("[0-9a-f]{64}:.*"), digest);
+    assertEquals(
+        "BQ.Access.Token.Provider.FQCN,bq.access.token,bq.credentials.file,"
+            + "bq.impersonation.service.account.for.user.bob,fs.gs.auth.type,"
+            + "google.cloud.auth.service.account.enable",
+        digest.substring(65));
+    // Non-credential keys don't matter
+    assertEquals(
+        CredentialsDigest.compute(conf("bq.access.token", "t")),
+        CredentialsDigest.compute(conf("bq.access.token", "t", "bq.table", "other")));
+    // Values do
+    assertNotEquals(
+        CredentialsDigest.compute(conf("bq.access.token", "t")),
+        CredentialsDigest.compute(conf("bq.access.token", "u")));
+    // Key/value boundaries do
+    assertNotEquals(
+        CredentialsDigest.compute(conf("bq.access.tokenx", "y")),
+        CredentialsDigest.compute(conf("bq.access.token", "xy")));
+    // The digest doesn't contain the values
+    assertFalse(CredentialsDigest.compute(conf("bq.access.token", "secret")).contains("secret"));
+    assertEquals(
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855:",
+        CredentialsDigest.compute(conf()));
+  }
+
+  private static Configuration jobConf(Configuration compileTimeConf) {
+    Configuration jobConf = new Configuration(compileTimeConf);
+    jobConf.set(CredentialsDigest.DIGEST_KEY, CredentialsDigest.compute(compileTimeConf));
+    return jobConf;
+  }
+
+  @Test
+  public void testVerifyAcceptsUnchangedSettings() {
+    Configuration jobConf = jobConf(conf("bq.access.token", "t", "fs.gs.auth.type", "X"));
+    jobConf.set("bq.table", "p.d.t");
+    assertTrue(CredentialsDigest.isPresent(jobConf));
+    CredentialsDigest.verify(jobConf);
+  }
+
+  @Test
+  public void testVerifyRejectsAddedKey() {
+    Configuration jobConf = jobConf(conf("fs.gs.auth.type", "X"));
+    jobConf.set("bq.access.token.provider.fqcn", "com.example.DoesNotExist");
+    IllegalArgumentException e =
+        assertThrows(IllegalArgumentException.class, () -> CredentialsDigest.verify(jobConf));
+    assertEquals(
+        "The job configuration's credential settings differ from those when the query was"
+            + " compiled, probably because another table in the query sets them as table"
+            + " properties: [bq.access.token.provider.fqcn]",
+        e.getMessage());
+  }
+
+  @Test
+  public void testVerifyRejectsChangedValue() {
+    Configuration jobConf =
+        jobConf(
+            conf("bq.impersonation.service.account.for.user.bob", "sa1", "fs.gs.auth.type", "X"));
+    jobConf.set("bq.impersonation.service.account.for.user.bob", "sa2");
+    IllegalArgumentException e =
+        assertThrows(IllegalArgumentException.class, () -> CredentialsDigest.verify(jobConf));
+    // The changed key can't be told apart, so all keys are listed
+    assertTrue(
+        e.getMessage()
+            .endsWith(": [bq.impersonation.service.account.for.user.bob, fs.gs.auth.type]"),
+        e.getMessage());
+    assertFalse(e.getMessage().contains("sa1"));
+    assertFalse(e.getMessage().contains("sa2"));
+  }
+
+  @Test
+  public void testVerifyRejectsRemovedKey() {
+    Configuration jobConf = jobConf(conf("bq.access.token", "t"));
+    jobConf.unset("bq.access.token");
+    IllegalArgumentException e =
+        assertThrows(IllegalArgumentException.class, () -> CredentialsDigest.verify(jobConf));
+    assertTrue(e.getMessage().endsWith(": [bq.access.token]"), e.getMessage());
+  }
+
+  @Test
+  public void testDigestKeyIsDeniedAsTableProperty() {
+    assertTrue(TablePropertiesValidator.isDenied(CredentialsDigest.DIGEST_KEY));
+    assertFalse(CredentialsDigest.isPresent(conf()));
+  }
+}

@@ -46,6 +46,7 @@ public class BigQueryOutputFormat
       FileSystem fileSystem, JobConf jobConf, String hmsDbTableName, Progressable progressable)
       throws IOException {
     StorageHandlerCheck.check(jobConf);
+    StorageHandlerCheck.checkCredentialsDigest(jobConf);
     return createRecordWriter(jobConf, hmsDbTableName);
   }
 
@@ -73,6 +74,7 @@ public class BigQueryOutputFormat
     // Hive passes the output table's properties here. The job configuration may instead hold the
     // properties of an input table, so it can't be used to check the output table.
     StorageHandlerCheck.check(properties);
+    StorageHandlerCheck.checkCredentialsDigest(jobConf);
     String hmsDbTableName = properties.getProperty("name");
     if (hmsDbTableName == null) {
       throw new RuntimeException("properties do have have hive table name");

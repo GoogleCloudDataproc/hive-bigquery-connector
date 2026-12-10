@@ -18,6 +18,7 @@ package com.google.cloud.hive.bigquery.connector;
 import com.google.cloud.bigquery.connector.common.BigQueryClient;
 import com.google.cloud.bigquery.connector.common.BigQueryClientModule;
 import com.google.cloud.bigquery.connector.common.BigQueryUtil;
+import com.google.cloud.hive.bigquery.connector.config.CredentialsDigest;
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConfig;
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConnectorModule;
 import com.google.cloud.hive.bigquery.connector.config.TablePropertiesValidator;
@@ -171,6 +172,7 @@ public class BigQueryStorageHandler implements HiveStoragePredicateHandler, Hive
   @Override
   public void configureOutputJobProperties(TableDesc tableDesc, Map<String, String> jobProperties) {
     validateTableProperties(tableDesc);
+    jobProperties.put(CredentialsDigest.DIGEST_KEY, CredentialsDigest.compute(conf));
 
     // A workaround for mr mode, as MapRedTask.execute resets mapred.output.committer.class
     conf.set(HiveBigQueryConfig.THIS_IS_AN_OUTPUT_JOB, "true");
@@ -193,6 +195,9 @@ public class BigQueryStorageHandler implements HiveStoragePredicateHandler, Hive
   @Override
   public void configureInputJobProperties(TableDesc tableDesc, Map<String, String> jobProperties) {
     validateTableProperties(tableDesc);
+    // Hive applies job properties after table properties, so another table in the query can't
+    // override this. See CredentialsDigest.
+    jobProperties.put(CredentialsDigest.DIGEST_KEY, CredentialsDigest.compute(conf));
   }
 
   @Override

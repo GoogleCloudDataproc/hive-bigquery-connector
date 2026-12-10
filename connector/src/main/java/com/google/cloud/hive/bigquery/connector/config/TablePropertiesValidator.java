@@ -56,7 +56,8 @@ public final class TablePropertiesValidator {
           HiveBigQueryConfig.CREATE_TABLES_KEY,
           HiveBigQueryConfig.THIS_IS_AN_OUTPUT_JOB,
           "bq.connector.query.id",
-          "hcat.output.schema");
+          "hcat.output.schema",
+          CredentialsDigest.DIGEST_KEY);
 
   private static final Pattern SAFE_TABLE_NAME =
       Pattern.compile("^[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)?$");
