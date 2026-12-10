@@ -17,6 +17,7 @@ package com.google.cloud.hive.bigquery.connector;
 
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.google.cloud.hive.bigquery.connector.config.CredentialsDigest;
 import com.google.cloud.hive.bigquery.connector.input.BigQueryInputFormat;
@@ -117,5 +118,10 @@ public class BigQueryStorageHandlerTest extends BigQueryStorageHandlerTestBase {
                 .configureInputJobProperties(
                     tableDesc("mapreduce.lib.hcat.job.info", "x"), new HashMap<>()));
     assertThat(secret(jobConf, "bq.connector.split.claim")).isNull();
+  }
+
+  @Test
+  public void testUsesJobSecretsIsTrueOnHive3() {
+    assertTrue(StorageHandlerCheck.usesJobSecrets());
   }
 }

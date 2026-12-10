@@ -288,7 +288,7 @@ public abstract class TablePropertiesSecurityIntegrationTestsBase extends Integr
   private static final String TEXT_TABLE_NAME = "text_table";
 
   private static final String STORAGE_HANDLER_REQUIRED_ERROR =
-      "The BigQuery connector's input format, output format, and SerDe can only be used by tables"
+      "The BigQuery connector's input format and output format can only be used by tables"
           + " created with STORED BY"
           + " 'com.google.cloud.hive.bigquery.connector.BigQueryStorageHandler'. Recreate the table"
           + " with that clause.";

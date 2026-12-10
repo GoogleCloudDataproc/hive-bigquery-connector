@@ -156,6 +156,17 @@ public class TablePropertiesValidatorTest {
   }
 
   @Test
+  public void testFindDeniedKeysInPropertiesDefaults() {
+    Properties defaults = new Properties();
+    defaults.setProperty("bq.access.token", "fake-test-token-value");
+    Properties properties = new Properties(defaults);
+    properties.setProperty("bq.table", "p.d.t");
+    assertThat(TablePropertiesValidator.findDeniedKeys(properties))
+        .containsExactly("bq.access.token");
+    assertThat(TablePropertiesValidator.findDeniedKeys((Properties) null)).isEmpty();
+  }
+
+  @Test
   public void testWithoutDeniedKeys() {
     Map<String, String> tableParameters = new HashMap<>();
     tableParameters.put("bq.table", "p.d.t");

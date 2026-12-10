@@ -535,4 +535,12 @@ public abstract class HiveCompat {
   }
 
   public abstract ExprNodeGenericFuncDesc deserializeExpression(String s);
+
+  /**
+   * Returns true if this Hive version supports storage handler job secrets ({@code
+   * configureInputJobCredentials} / {@code TableDesc.getJobSecrets}, added in Hive 3).
+   */
+  public boolean supportsJobSecrets() {
+    return false;
+  }
 }

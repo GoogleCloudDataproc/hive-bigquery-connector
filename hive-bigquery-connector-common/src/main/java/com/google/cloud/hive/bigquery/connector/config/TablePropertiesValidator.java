@@ -20,6 +20,7 @@ import com.google.common.collect.ImmutableSet;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Properties;
 import java.util.SortedSet;
 import java.util.TreeSet;
 import java.util.regex.Pattern;
@@ -101,19 +102,36 @@ public final class TablePropertiesValidator {
 
   /**
    * Returns the sorted names of the denied properties found in the given maps (for example, the
-   * table parameters and the SerDe parameters). Null maps are ignored. {@link java.util.Properties}
-   * objects are accepted too.
+   * table parameters and the SerDe parameters). Null maps are ignored.
    */
-  public static SortedSet<String> findDeniedKeys(Map<?, ?>... propertyMaps) {
+  @SafeVarargs
+  public static SortedSet<String> findDeniedKeys(Map<String, String>... paramMaps) {
     SortedSet<String> deniedKeys = new TreeSet<>();
-    for (Map<?, ?> properties : propertyMaps) {
-      if (properties == null) {
+    for (Map<String, String> params : paramMaps) {
+      if (params == null) {
         continue;
       }
-      for (Object key : properties.keySet()) {
-        if (key instanceof String && isDenied((String) key)) {
-          deniedKeys.add((String) key);
+      for (String key : params.keySet()) {
+        if (isDenied(key)) {
+          deniedKeys.add(key);
         }
+      }
+    }
+    return deniedKeys;
+  }
+
+  /**
+   * Returns the sorted names of the denied properties found in the given {@link Properties}
+   * (including keys inherited from default properties).
+   */
+  public static SortedSet<String> findDeniedKeys(Properties properties) {
+    SortedSet<String> deniedKeys = new TreeSet<>();
+    if (properties == null) {
+      return deniedKeys;
+    }
+    for (String key : properties.stringPropertyNames()) {
+      if (isDenied(key)) {
+        deniedKeys.add(key);
       }
     }
     return deniedKeys;

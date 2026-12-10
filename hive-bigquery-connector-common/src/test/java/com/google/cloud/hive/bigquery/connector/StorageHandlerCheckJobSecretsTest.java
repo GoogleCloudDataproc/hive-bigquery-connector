@@ -34,7 +34,7 @@ import org.junit.jupiter.api.Test;
 public class StorageHandlerCheckJobSecretsTest {
 
   private static final String EXPECTED_MESSAGE =
-      "The BigQuery connector's input format, output format, and SerDe can only be used by tables"
+      "The BigQuery connector's input format and output format can only be used by tables"
           + " created with STORED BY"
           + " 'com.google.cloud.hive.bigquery.connector.BigQueryStorageHandler'. Recreate the table"
           + " with that clause.";
@@ -177,14 +177,54 @@ public class StorageHandlerCheckJobSecretsTest {
               () -> new BigQueryInputFormat().getSplits(jobConf, 1),
               key);
       assertEquals(StorageHandlerCheck.CREDENTIALS_FILES_ERROR, e.getMessage(), key);
-      e =
-          assertThrows(
-              IllegalArgumentException.class,
-              () ->
-                  new BigQueryInputFormat()
-                      .getRecordReader(new BigQueryInputSplit(), jobConf, null),
-              key);
-      assertEquals(StorageHandlerCheck.CREDENTIALS_FILES_ERROR, e.getMessage(), key);
     }
+  }
+
+  @Test
+  public void testAssertNoCredentialsFilesAcceptsMatchingHadoopTokenFileLocation() {
+    JobConf jobConf = new JobConf(false);
+    jobConf.set("mapreduce.job.credentials.binary", "/tmp/launcher-tokens");
+    StorageHandlerCheck.assertNoCredentialsFiles(jobConf, "/tmp/launcher-tokens");
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> StorageHandlerCheck.assertNoCredentialsFiles(jobConf, "/tmp/other-tokens"));
+    assertEquals(StorageHandlerCheck.CREDENTIALS_FILES_ERROR, e.getMessage());
+    e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> StorageHandlerCheck.assertNoCredentialsFiles(jobConf, null));
+    assertEquals(StorageHandlerCheck.CREDENTIALS_FILES_ERROR, e.getMessage());
+    // json is always rejected even when binary matches
+    jobConf.set("mapreduce.job.credentials.json", "/tmp/planted.json");
+    e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> StorageHandlerCheck.assertNoCredentialsFiles(jobConf, "/tmp/launcher-tokens"));
+    assertEquals(StorageHandlerCheck.CREDENTIALS_FILES_ERROR, e.getMessage());
+  }
+
+  /**
+   * On MapReduce, Hive's ExecDriver sets mapreduce.job.credentials.binary to the launcher's
+   * HADOOP_TOKEN_FILE_LOCATION, which differs from the YARN task container's own
+   * HADOOP_TOKEN_FILE_LOCATION. Tasks only read splits computed by getSplits (which already checked
+   * the credentials files), so getRecordReader must not reject this.
+   */
+  @Test
+  public void testGetRecordReaderAllowsCredentialsBinaryFromLauncher() {
+    JobConf compileTimeConf = new JobConf(false);
+    JobConf jobConf = new JobConf(compileTimeConf);
+    addJobSecrets(jobConf, StorageHandlerCheck.createReadJobSecrets(compileTimeConf));
+    jobConf.set("mapreduce.job.credentials.binary", "/tmp/launcher-tokens");
+    StorageHandlerCheck.checkReadCredentialsDigest(jobConf);
+    // Also verify BigQueryInputFormat.getRecordReader advances past the digest check (failing later
+    // on the dummy split/schema rather than with CREDENTIALS_FILES_ERROR).
+    RuntimeException e =
+        assertThrows(
+            RuntimeException.class,
+            () ->
+                new BigQueryInputFormat().getRecordReader(new BigQueryInputSplit(), jobConf, null));
+    assertEquals(
+        false, StorageHandlerCheck.CREDENTIALS_FILES_ERROR.equals(e.getMessage()), e.getMessage());
   }
 }

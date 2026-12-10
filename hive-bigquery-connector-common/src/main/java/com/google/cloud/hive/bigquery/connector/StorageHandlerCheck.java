@@ -22,7 +22,6 @@ import java.util.Map;
 import java.util.Properties;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.hive.metastore.api.hive_metastoreConstants;
-import org.apache.hadoop.hive.ql.plan.TableDesc;
 import org.apache.hadoop.io.Text;
 import org.apache.hadoop.mapred.JobConf;
 import org.apache.hadoop.security.Credentials;
@@ -141,13 +140,16 @@ public final class StorageHandlerCheck {
    * Throws unless the job configuration's credential settings match the digest recorded at compile
    * time for the table being read: in the job secrets on Hive 3 (which a table property can't set),
    * or in the job properties otherwise.
+   *
+   * <p>Tasks only read splits computed by {@link #checkAndClaimSplitConf}, so the credentials file
+   * check isn't repeated here (on MapReduce, {@code mapreduce.job.credentials.binary} legitimately
+   * differs from a YARN task's own {@code HADOOP_TOKEN_FILE_LOCATION}).
    */
   public static void checkReadCredentialsDigest(JobConf jobConf) {
     if (!usesJobSecrets()) {
       checkWriteCredentialsDigest(jobConf);
       return;
     }
-    assertNoCredentialsFiles(jobConf);
     String expected = getSecret(jobConf, CredentialsDigest.DIGEST_KEY);
     if (expected == null) {
       throw new IllegalArgumentException(errorMessage());
@@ -171,11 +173,15 @@ public final class StorageHandlerCheck {
    * The only legitimate case is the credentials file that the launcher of this process provides.
    */
   static void assertNoCredentialsFiles(JobConf jobConf) {
+    assertNoCredentialsFiles(jobConf, System.getenv("HADOOP_TOKEN_FILE_LOCATION"));
+  }
+
+  static void assertNoCredentialsFiles(JobConf jobConf, String expectedTokenFileLocation) {
     if (jobConf.get(CREDENTIALS_JSON_KEY) != null) {
       throw new IllegalArgumentException(CREDENTIALS_FILES_ERROR);
     }
     String binary = jobConf.get(CREDENTIALS_BINARY_KEY);
-    if (binary != null && !binary.equals(System.getenv("HADOOP_TOKEN_FILE_LOCATION"))) {
+    if (binary != null && !binary.equals(expectedTokenFileLocation)) {
       throw new IllegalArgumentException(CREDENTIALS_FILES_ERROR);
     }
   }
@@ -203,34 +209,27 @@ public final class StorageHandlerCheck {
     return secrets;
   }
 
-  private static Boolean usesJobSecrets = null;
+  private static Boolean usesJobSecretsForTesting = null;
 
   /**
-   * Returns true if this version of Hive copies storage handlers' job secrets into the job
-   * configuration's credentials (Hive 3 and later: TableDesc.getJobSecrets()).
+   * Returns true if this Hive connector module uses storage handler job secrets (Hive 3 and later:
+   * {@code configureInputJobCredentials} / {@code TableDesc.getJobSecrets}).
    */
   static synchronized boolean usesJobSecrets() {
-    if (usesJobSecrets == null) {
-      boolean found;
-      try {
-        TableDesc.class.getMethod("getJobSecrets");
-        found = true;
-      } catch (NoSuchMethodException e) {
-        found = false;
-      }
-      usesJobSecrets = found;
+    if (usesJobSecretsForTesting != null) {
+      return usesJobSecretsForTesting;
     }
-    return usesJobSecrets;
+    return HiveCompat.getInstance().supportsJobSecrets();
   }
 
-  /** Overrides {@link #usesJobSecrets()} in tests. Pass null to restore the detection. */
+  /** Overrides {@link #usesJobSecrets()} in tests. Pass null to restore the HiveCompat lookup. */
   static synchronized void setUsesJobSecretsForTesting(Boolean value) {
-    usesJobSecrets = value;
+    usesJobSecretsForTesting = value;
   }
 
   public static String errorMessage() {
     return String.format(
-        "The BigQuery connector's input format, output format, and SerDe can only be used by tables"
+        "The BigQuery connector's input format and output format can only be used by tables"
             + " created with STORED BY '%s'. Recreate the table with that clause.",
         STORAGE_HANDLER_CLASS);
   }

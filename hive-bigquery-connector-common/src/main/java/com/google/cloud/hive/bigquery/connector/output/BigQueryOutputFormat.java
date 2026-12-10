@@ -51,9 +51,8 @@ public class BigQueryOutputFormat
     // Hive always calls getHiveRecordWriter(), which checks the output table's own properties. Only
     // HCatalog calls this method (DefaultOutputFormatContainer.getRecordWriter), so it can only
     // check the job configuration: HCatalog copies the storage handler's job properties, but not
-    // the
-    // table properties, into it. Must run before anything builds credentials from, or deserializes,
-    // the job configuration.
+    // the table properties, into it. Must run before anything builds credentials from, or
+    // deserializes, the job configuration.
     StorageHandlerCheck.check(jobConf);
     StorageHandlerCheck.checkWriteCredentialsDigest(jobConf);
     return createRecordWriter(jobConf, hmsDbTableName);

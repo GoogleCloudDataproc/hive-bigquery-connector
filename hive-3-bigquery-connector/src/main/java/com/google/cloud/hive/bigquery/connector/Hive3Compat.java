@@ -268,4 +268,9 @@ public class Hive3Compat extends HiveCompat {
   public ExprNodeGenericFuncDesc deserializeExpression(String s) {
     return SerializationUtilities.deserializeExpression(s);
   }
+
+  @Override
+  public boolean supportsJobSecrets() {
+    return true;
+  }
 }

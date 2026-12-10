@@ -83,6 +83,19 @@ public class BigQueryMetaHookTest extends BigQueryMetaHookTestBase {
   }
 
   @Test
+  public void testPreAlterTableWithNullOpRejectsDeniedSerdeProperties() {
+    // Direct Thrift alter_table calls (without alterTableOpType) can modify SerDe properties
+    HiveMetaHook metaHook = createMetaHook(new Configuration());
+    Table table =
+        createTable(
+            Collections.singletonMap("comment", "hello"),
+            Collections.singletonMap("bq.access.token", SECRET_VALUE));
+    MetaException exception =
+        assertThrows(MetaException.class, () -> metaHook.preAlterTable(table, null));
+    assertCreateOrAlterMessage(exception, "[bq.access.token]");
+  }
+
+  @Test
   public void testPreAlterTableKeepsHiveRestrictions() {
     HiveMetaHook metaHook = createMetaHook(new Configuration());
     Table table = createTable(Collections.singletonMap("comment", "hello"), Collections.emptyMap());

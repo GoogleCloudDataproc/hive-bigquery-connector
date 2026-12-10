@@ -108,13 +108,18 @@ public class Hive3BigQueryMetaHook extends DefaultHiveMetaHook implements Metaho
       // owners of existing tables can remove them one at a time.
       return;
     }
-    // Only the table parameters are checked, not the SerDe parameters: those can't be altered here
-    // (see above), and checking them would block setting 'EXTERNAL'='TRUE' on a managed table that
-    // already has denied SerDe properties, which is the remediation step before dropping it.
-    SortedSet<String> deniedKeys = TablePropertiesValidator.findDeniedKeys(table.getParameters());
-    if (!deniedKeys.isEmpty()) {
-      throw new MetaException(TablePropertiesValidator.createOrAlterErrorMessage(deniedKeys));
+    if ("ADDPROPS".equals(alterOpType)) {
+      // Only the table parameters are checked, not the SerDe parameters: ADDPROPS can't alter
+      // SerDe parameters, and checking them would block setting 'EXTERNAL'='TRUE' on a managed
+      // table that already has denied SerDe properties (the remediation step before dropping it).
+      SortedSet<String> deniedKeys = TablePropertiesValidator.findDeniedKeys(table.getParameters());
+      if (!deniedKeys.isEmpty()) {
+        throw new MetaException(TablePropertiesValidator.createOrAlterErrorMessage(deniedKeys));
+      }
+      return;
     }
+    // Direct Thrift alter_table calls (with no alterTableOpType) can modify SerDe parameters too.
+    BigQueryMetaHook.assertNoDeniedTableProperties(table);
   }
 
   @Override

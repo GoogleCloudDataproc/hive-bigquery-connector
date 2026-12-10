@@ -39,7 +39,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 public class StorageHandlerCheckTest {
 
   private static final String EXPECTED_MESSAGE =
-      "The BigQuery connector's input format, output format, and SerDe can only be used by tables"
+      "The BigQuery connector's input format and output format can only be used by tables"
           + " created with STORED BY"
           + " 'com.google.cloud.hive.bigquery.connector.BigQueryStorageHandler'. Recreate the table"
           + " with that clause.";
