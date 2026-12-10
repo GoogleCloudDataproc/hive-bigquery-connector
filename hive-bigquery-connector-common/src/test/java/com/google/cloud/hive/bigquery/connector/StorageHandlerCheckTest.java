@@ -166,8 +166,10 @@ public class StorageHandlerCheckTest {
 
   private static final String CREDENTIALS_CHANGED =
       "The job configuration's credential settings differ from those when the query was"
-          + " compiled, probably because another table in the query sets them as table"
-          + " properties: [bq.access.token.provider.fqcn]";
+          + " compiled. Another table in the query may set them as table properties, or the"
+          + " HiveServer2 and worker configurations may differ (for example, because the"
+          + " settings are in hive.conf.hidden.list). Credential settings in the job"
+          + " configuration: [bq.access.token.provider.fqcn, fs.gs.auth.type]";
 
   /** A JobConf like the one Hive builds for a connector table, with the compile-time digest. */
   private static JobConf connectorTableJobConf() {
@@ -278,5 +280,19 @@ public class StorageHandlerCheckTest {
     assertEquals(
         "The BigQuery connector's input format can only read splits that it created",
         e.getMessage());
+  }
+
+  @Test
+  public void testRecordedDigestIsReadWithoutVariableExpansion() {
+    JobConf jobConf = connectorTableJobConf();
+    jobConf.set("bq.access.token.provider.fqcn", "com.example.DoesNotExist");
+    // A digest that only matches once ${...} is expanded must not be accepted
+    jobConf.set("my.digest", CredentialsDigest.compute(jobConf));
+    jobConf.set(CredentialsDigest.DIGEST_KEY, "${my.digest}");
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> StorageHandlerCheck.checkWriteCredentialsDigest(jobConf));
+    assertEquals(CREDENTIALS_CHANGED, e.getMessage());
   }
 }

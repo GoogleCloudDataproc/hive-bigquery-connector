@@ -722,12 +722,14 @@ or `SERDEPROPERTIES` contain any of the following, because anyone who can create
 could otherwise choose the credentials used by everyone who queries it. Keys are matched ignoring
 case and leading or trailing whitespace:
 
-* Keys that start with `bq.credentials.`, `bq.access.token`, `bq.impersonation.`, `fs.`,
-  `google.cloud.`, `bq.work.dir.`, `mapreduce.lib.hcat`, or `hive.bq.connector.`
+* Keys that start with `bq.credentials.`, `bq.access.token`, `bq.impersonation.`, `bq.work.dir.`,
+  `fs.`, `google.cloud.`, `mapreduce.job.credentials.`, `mapreduce.lib.hcat`, or
+  `hive.bq.connector.`. This covers the GCS connector's credentials, endpoints, proxies, and file
+  system classes.
 * `hadoop.security.credential.provider.path`
 * The connector's internal keys `bq.output.tables`, `bq.create.tables`,
-  `...this.is.an.output.job...`, `bq.connector.query.id`, `hcat.output.schema`, and
-  `bq.connector.credentials.digest`
+  `...this.is.an.output.job...`, `bq.connector.query.id`, `hcat.output.schema`,
+  `bq.connector.credentials.digest`, and `bq.connector.split.claim`
 
 `CREATE TABLE` and `ALTER TABLE ... SET TBLPROPERTIES` fail if they set any of these keys. Reads and
 writes of an existing table that has them fail with an error that lists the keys.
@@ -743,9 +745,15 @@ also deletes its BigQuery table.
 
 The connector also fails a query if another table in it (for example, a table that doesn't use the
 BigQuery storage handler) sets credential properties as table properties. To detect this, it
-compares the credential properties in the job configuration with those that HiveServer2 had when it
-compiled the query. So keep the credential properties the same in the HiveServer2 and worker
-configurations.
+compares the credential, GCS connector, and work directory properties in the job configuration with
+those that HiveServer2 had when it compiled the query. So keep these properties the same in the
+HiveServer2 and worker configurations, and don't add them to `hive.conf.hidden.list`. This includes
+every `fs.gs.` property, such as `fs.gs.encryption.key`, and the `google.cloud.` credential
+properties. Hive blanks hidden properties in job configurations, so such queries fail.
+
+If a write fails this check, the connector doesn't clean up, so temporary files of the `indirect`
+write method can stay in `bq.temp.gcs.path`. Set a lifecycle rule on that location to delete old
+files.
 
 The connector's input and output formats only work for tables created with
 `STORED BY 'com.google.cloud.hive.bigquery.connector.BigQueryStorageHandler'`.
@@ -757,6 +765,12 @@ tables could still create a table that names the connector's input format direct
 the storage handler's settings, so that the connector uses that table's properties. With
 MapReduce, the same applies to a table read in the same stage as a BigQuery table. On Hive 1.x and
 2.x, only let trusted users create tables.
+
+On Hive 3.x, reads also fail if the job configuration sets `mapreduce.job.credentials.json`, or
+sets `mapreduce.job.credentials.binary` to a file other than the one in the
+`HADOOP_TOKEN_FILE_LOCATION` environment variable, because these files can add job secrets. Some
+launchers, such as Oozie, set `mapreduce.job.credentials.binary` for the jobs they start, which can
+make MapReduce reads of BigQuery tables fail there.
 
 For Pig and HCatalog jobs, the connector only deserializes the classes that make up HCatalog's job
 information objects.

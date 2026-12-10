@@ -41,8 +41,10 @@ public class StorageHandlerCheckJobSecretsTest {
 
   private static final String CREDENTIALS_CHANGED =
       "The job configuration's credential settings differ from those when the query was"
-          + " compiled, probably because another table in the query sets them as table"
-          + " properties: [bq.access.token.provider.fqcn]";
+          + " compiled. Another table in the query may set them as table properties, or the"
+          + " HiveServer2 and worker configurations may differ (for example, because the"
+          + " settings are in hive.conf.hidden.list). Credential settings in the job"
+          + " configuration: [bq.access.token.provider.fqcn]";
 
   @BeforeEach
   public void useJobSecrets() {
@@ -155,5 +157,34 @@ public class StorageHandlerCheckJobSecretsTest {
             () ->
                 new BigQueryInputFormat().getRecordReader(new BigQueryInputSplit(), jobConf, null));
     assertEquals(EXPECTED_MESSAGE, e.getMessage());
+  }
+
+  /**
+   * Hadoop loads these local files into the job's credentials, so they could add job secrets that
+   * the storage handler didn't record.
+   */
+  @Test
+  public void testGetSplitsRejectsCredentialsFiles() {
+    for (String key :
+        new String[] {"mapreduce.job.credentials.json", "mapreduce.job.credentials.binary"}) {
+      JobConf compileTimeConf = new JobConf(false);
+      JobConf jobConf = new JobConf(compileTimeConf);
+      addJobSecrets(jobConf, StorageHandlerCheck.createReadJobSecrets(compileTimeConf));
+      jobConf.set(key, "/tmp/planted-secrets");
+      IllegalArgumentException e =
+          assertThrows(
+              IllegalArgumentException.class,
+              () -> new BigQueryInputFormat().getSplits(jobConf, 1),
+              key);
+      assertEquals(StorageHandlerCheck.CREDENTIALS_FILES_ERROR, e.getMessage(), key);
+      e =
+          assertThrows(
+              IllegalArgumentException.class,
+              () ->
+                  new BigQueryInputFormat()
+                      .getRecordReader(new BigQueryInputSplit(), jobConf, null),
+              key);
+      assertEquals(StorageHandlerCheck.CREDENTIALS_FILES_ERROR, e.getMessage(), key);
+    }
   }
 }

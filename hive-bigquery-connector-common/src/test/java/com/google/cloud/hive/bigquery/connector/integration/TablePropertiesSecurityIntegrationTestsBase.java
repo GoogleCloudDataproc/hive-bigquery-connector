@@ -78,6 +78,10 @@ public abstract class TablePropertiesSecurityIntegrationTestsBase extends Integr
     return message.toString();
   }
 
+  private static boolean isHive2OrLater() {
+    return HiveVersionInfo.getVersion().charAt(0) >= '2';
+  }
+
   private static boolean isHive3OrLater() {
     return HiveVersionInfo.getVersion().charAt(0) >= '3';
   }
@@ -291,8 +295,10 @@ public abstract class TablePropertiesSecurityIntegrationTestsBase extends Integr
 
   private static final String CREDENTIALS_CHANGED_ERROR =
       "The job configuration's credential settings differ from those when the query was"
-          + " compiled, probably because another table in the query sets them as table"
-          + " properties: [bq.access.token.provider.fqcn]";
+          + " compiled. Another table in the query may set them as table properties, or the"
+          + " HiveServer2 and worker configurations may differ (for example, because the"
+          + " settings are in hive.conf.hidden.list). Credential settings in the job"
+          + " configuration: [";
 
   /** A class that doesn't exist: an error naming it proves the connector used the property. */
   private static final String FAKE_TOKEN_PROVIDER = "com.example.DoesNotExist";
@@ -347,12 +353,59 @@ public abstract class TablePropertiesSecurityIntegrationTestsBase extends Integr
             ")"));
   }
 
+  /** Text table properties that set a credential option. */
+  private static final String[] CREDENTIAL_PROPERTY = {
+    "bq.access.token.provider.fqcn", FAKE_TOKEN_PROVIDER
+  };
+
+  /** Text table properties that point the GCS connector at another endpoint. */
+  private static final String[] ENDPOINT_PROPERTY = {
+    "fs.gs.storage.root.url", "https://example.invalid/"
+  };
+
+  private static final String[] CREDENTIAL_AND_ENDPOINT_PROPERTIES = {
+    "bq.access.token.provider.fqcn",
+    FAKE_TOKEN_PROVIDER,
+    "fs.gs.storage.root.url",
+    "https://example.invalid/"
+  };
+
+  protected static Stream<Arguments> engineInputFormatAndTextTableProperties() {
+    return engineAndInputFormat()
+        .flatMap(
+            arguments ->
+                Stream.of(ENDPOINT_PROPERTY, CREDENTIAL_AND_ENDPOINT_PROPERTIES)
+                    .map(
+                        properties ->
+                            Arguments.of(arguments.get()[0], arguments.get()[1], properties)));
+  }
+
+  protected static Stream<Arguments> engineAndTextTableProperties() {
+    return Stream.of("mr", "tez")
+        .flatMap(
+            engine ->
+                Stream.of(ENDPOINT_PROPERTY, CREDENTIAL_AND_ENDPOINT_PROPERTIES)
+                    .map(properties -> Arguments.of(engine, properties)));
+  }
+
   /**
-   * Creates a regular text table whose table properties set a credential option. Its input format
-   * isn't combined by CombineHiveInputFormat, so that with either input format Hive passes the same
-   * MapReduce job configuration to both tables of a UNION.
+   * Creates a regular text table with one row (123, 'hello'). Its table properties set the given
+   * options, plus a credentials digest property that matches the resulting settings. Its input
+   * format isn't combined by CombineHiveInputFormat, so that with either input format, Hive passes
+   * the same MapReduce job configuration to both tables of a UNION or JOIN.
    */
-  private void createTextTableWithCredentialProperty() throws Exception {
+  private void createTextTable(String... properties) throws Exception {
+    Configuration taintedConf = new Configuration(hive.getHiveConf());
+    StringBuilder tableProperties = new StringBuilder();
+    for (int i = 0; i < properties.length; i += 2) {
+      taintedConf.set(properties[i], properties[i + 1]);
+      tableProperties.append(String.format("'%s'='%s', ", properties[i], properties[i + 1]));
+    }
+    tableProperties.append(
+        String.format(
+            "'%s'='%s'", CredentialsDigest.DIGEST_KEY, CredentialsDigest.compute(taintedConf)));
+    Path location = Files.createTempDirectory("text-table");
+    Files.write(location.resolve("data.txt"), "123,hello\n".getBytes(StandardCharsets.UTF_8));
     runHiveQuery(
         String.join(
             "\n",
@@ -362,8 +415,8 @@ public abstract class TablePropertiesSecurityIntegrationTestsBase extends Integr
             "ROW FORMAT DELIMITED FIELDS TERMINATED BY ','",
             "STORED AS INPUTFORMAT '" + NonCombinableTextInputFormat.class.getName() + "'",
             "OUTPUTFORMAT 'org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat'",
-            "LOCATION '" + createDataDir().toUri() + "'",
-            "TBLPROPERTIES ('bq.access.token.provider.fqcn'='" + FAKE_TOKEN_PROVIDER + "')"));
+            "LOCATION '" + location.toUri() + "'",
+            "TBLPROPERTIES (" + tableProperties + ")"));
   }
 
   private boolean logsContain(String s) {
@@ -488,70 +541,112 @@ public abstract class TablePropertiesSecurityIntegrationTestsBase extends Integr
   }
 
   /**
-   * Reads a connector table and a regular text table whose table properties set a credential option
-   * in the same query. With MapReduce, HiveInputFormat passes one job configuration to both tables:
-   * if it processes the text table first, the connector sees the text table's option and must
-   * refuse to run. If it processes the connector table first, the option arrives after the
-   * connector has computed its splits, and the query succeeds. With Tez, each table has its own
-   * configuration and the query always succeeds.
+   * Runs a query that reads a connector table and the text table. The query must succeed with the
+   * expected rows if the connector table comes first, or with Tez (one configuration per vertex).
+   * With MapReduce and the text table first, HiveInputFormat processes the text table first with
+   * the shared job configuration, so the connector must refuse to run.
    */
-  @ParameterizedTest
-  @MethodSource("engineAndInputFormat")
-  public void testTextTableWithCredentialPropertyInUnion(String engine, String inputFormat)
-      throws Exception {
-    initHiveWithInputFormat(engine, inputFormat);
-    createExternalTable(TEST_TABLE_NAME, HIVE_TEST_TABLE_DDL, BIGQUERY_TEST_TABLE_DDL);
-    runBqQuery("INSERT `${dataset}." + TEST_TABLE_NAME + "` VALUES (123, 'hello')");
-    createTextTableWithCredentialProperty();
-    String union = "SELECT * FROM (SELECT number FROM %s UNION ALL SELECT number FROM %s) u";
-    String[] queries = {
-      String.format(union, TEST_TABLE_NAME, TEXT_TABLE_NAME),
-      String.format(union, TEXT_TABLE_NAME, TEST_TABLE_NAME)
-    };
-    int rejected = 0;
-    for (String query : queries) {
-      startLogCapture();
-      try {
-        List<Object[]> rows = runHiveQuery(query);
-        assertEquals(2, rows.size(), query);
-        assertFalse(logsContain(FAKE_TOKEN_PROVIDER), "The logs name " + FAKE_TOKEN_PROVIDER);
-      } catch (RuntimeException exception) {
-        // Only MapReduce shares one job configuration between the tables
-        assertEquals("mr", engine, getFullMessage(exception));
-        assertRejectedWith(engine, exception, CREDENTIALS_CHANGED_ERROR);
-        rejected++;
-      }
-    }
-    if (engine.equals("mr")) {
-      // Whichever order makes HiveInputFormat process the text table first must be rejected
-      assertTrue(rejected >= 1, "No query was rejected");
+  private void assertTextTableQuery(
+      String engine, String query, boolean textTableFirst, List<Long> expectedNumbers) {
+    startLogCapture();
+    if (engine.equals("mr") && textTableFirst) {
+      Throwable exception = assertThrows(RuntimeException.class, () -> runHiveQuery(query));
+      assertRejectedWith(engine, exception, CREDENTIALS_CHANGED_ERROR);
+    } else {
+      List<Object[]> rows = runHiveQuery(query);
+      List<Long> numbers =
+          rows.stream().map(row -> (Long) row[0]).sorted().collect(Collectors.toList());
+      assertEquals(expectedNumbers, numbers, query);
+      assertFalse(logsContain(FAKE_TOKEN_PROVIDER), "The logs name " + FAKE_TOKEN_PROVIDER);
     }
   }
 
   /**
-   * Writes to a connector table from a text table whose properties set a credential option. Hive
-   * copies the input table's properties into the task's configuration (if not already set), which
-   * the connector's record writer uses. The write must either be rejected by the connector or
-   * succeed without using the option.
+   * Reads a connector table and a regular text table whose table properties change settings that
+   * the connector or the GCS connector use (and forge the digest property) in the same query.
    */
   @ParameterizedTest
-  @MethodSource(EXECUTION_ENGINE)
-  public void testWriteFromTextTableWithCredentialProperty(String engine) throws Exception {
+  @MethodSource("engineInputFormatAndTextTableProperties")
+  public void testTextTableInUnionAndJoin(
+      String engine, String inputFormat, String[] textTableProperties) throws Exception {
+    // Without this, Hive reads the smaller table into a hash table for a map join instead of
+    // reading both tables in the same map work
+    System.getProperties().setProperty("hive.auto.convert.join", "false");
+    initHiveWithInputFormat(engine, inputFormat);
+    createExternalTable(TEST_TABLE_NAME, HIVE_TEST_TABLE_DDL, BIGQUERY_TEST_TABLE_DDL);
+    runBqQuery("INSERT `${dataset}." + TEST_TABLE_NAME + "` VALUES (123, 'hello')");
+    createTextTable(textTableProperties);
+    String union = "SELECT * FROM (SELECT number FROM %s UNION ALL SELECT number FROM %s) u";
+    assertTextTableQuery(
+        engine,
+        String.format(union, TEST_TABLE_NAME, TEXT_TABLE_NAME),
+        false,
+        Arrays.asList(123L, 123L));
+    assertTextTableQuery(
+        engine,
+        String.format(union, TEXT_TABLE_NAME, TEST_TABLE_NAME),
+        true,
+        Arrays.asList(123L, 123L));
+    String join = "SELECT a.number FROM %s a JOIN %s b ON a.number = b.number";
+    assertTextTableQuery(
+        engine, String.format(join, TEST_TABLE_NAME, TEXT_TABLE_NAME), false, Arrays.asList(123L));
+    assertTextTableQuery(
+        engine, String.format(join, TEXT_TABLE_NAME, TEST_TABLE_NAME), true, Arrays.asList(123L));
+  }
+
+  /**
+   * Writes to a connector table from such a text table. With MapReduce, Hive copies the input
+   * table's properties into the write task's configuration (if not already set), so the connector
+   * must refuse to write. Hive 1 doesn't copy them before the record writer is created, and Tez
+   * doesn't either, so there the write must succeed.
+   */
+  @ParameterizedTest
+  @MethodSource("engineAndTextTableProperties")
+  public void testWriteFromTextTable(String engine, String[] textTableProperties) throws Exception {
     initHive(engine);
     createExternalTable(TEST_TABLE_NAME, HIVE_TEST_TABLE_DDL, BIGQUERY_TEST_TABLE_DDL);
-    createTextTableWithCredentialProperty();
+    createTextTable(textTableProperties);
+    String insert =
+        String.format(
+            "INSERT INTO %s SELECT number, text FROM %s", TEST_TABLE_NAME, TEXT_TABLE_NAME);
     startLogCapture();
-    try {
-      runHiveQuery(
-          String.format(
-              "INSERT INTO %s SELECT number, text FROM %s", TEST_TABLE_NAME, TEXT_TABLE_NAME));
-    } catch (RuntimeException exception) {
+    if (engine.equals("mr") && isHive2OrLater()) {
+      Throwable exception = assertThrows(RuntimeException.class, () -> runHiveQuery(insert));
       assertRejectedWith(engine, exception, CREDENTIALS_CHANGED_ERROR);
-      return;
+      TableResult result = runBqQuery("SELECT * FROM `${dataset}." + TEST_TABLE_NAME + "`");
+      assertEquals(0, result.getTotalRows());
+    } else {
+      runHiveQuery(insert);
+      assertFalse(logsContain(FAKE_TOKEN_PROVIDER), "The logs name " + FAKE_TOKEN_PROVIDER);
+      TableResult result = runBqQuery("SELECT * FROM `${dataset}." + TEST_TABLE_NAME + "`");
+      assertEquals(1, result.getTotalRows());
     }
-    assertFalse(logsContain(FAKE_TOKEN_PROVIDER), "The logs name " + FAKE_TOKEN_PROVIDER);
+  }
+
+  /**
+   * Writes to a connector table and to a text table whose properties change GCS connector and
+   * credential settings, in one MapReduce job. When Hive submits the job, it copies every output
+   * table's properties into the job configuration (where not set yet), which the write tasks and
+   * the output committer then use. The connector must refuse to write, and the committer must not
+   * clean up with those settings.
+   */
+  @Test
+  public void testMultiInsertWithOtherOutputTableIsRejectedOnMapReduce() throws Exception {
+    initHive("mr");
+    createExternalTable(TEST_TABLE_NAME, HIVE_TEST_TABLE_DDL, BIGQUERY_TEST_TABLE_DDL);
+    createTextTable(CREDENTIAL_AND_ENDPOINT_PROPERTIES);
+    String multiInsert =
+        String.join(
+            "\n",
+            // A source without table properties, so only the output table can set them
+            "FROM (SELECT CAST(123 AS BIGINT) AS number, 'hello' AS text) s",
+            "INSERT INTO TABLE " + TEST_TABLE_NAME + " SELECT number, text",
+            "INSERT INTO TABLE " + TEXT_TABLE_NAME + " SELECT number, text");
+    startLogCapture();
+    Throwable exception = assertThrows(RuntimeException.class, () -> runHiveQuery(multiInsert));
+    assertRejectedWith("mr", exception, CREDENTIALS_CHANGED_ERROR);
     TableResult result = runBqQuery("SELECT * FROM `${dataset}." + TEST_TABLE_NAME + "`");
-    assertEquals(1, result.getTotalRows());
+    assertEquals(0, result.getTotalRows());
   }
 
   /**

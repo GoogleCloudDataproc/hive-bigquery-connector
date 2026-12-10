@@ -56,12 +56,6 @@ public final class StorageHandlerCheck {
   public static final String STORAGE_HANDLER_CLASS =
       "com.google.cloud.hive.bigquery.connector.BigQueryStorageHandler";
 
-  /** Job secret (Hive 3) that lets one getSplits() call run for the table it was recorded for. */
-  static final Text SPLIT_CLAIM_SECRET = new Text("bq.connector.split.claim");
-
-  /** Job secret (Hive 3) holding the digest of the compile-time credential settings. */
-  static final Text DIGEST_SECRET = new Text(CredentialsDigest.DIGEST_KEY);
-
   private StorageHandlerCheck() {}
 
   /**
@@ -85,12 +79,22 @@ public final class StorageHandlerCheck {
     }
   }
 
-  /** Throws unless the given job configuration belongs to a BigQuery storage handler table. */
+  /**
+   * Throws unless the given job configuration belongs to a BigQuery storage handler table. This
+   * isn't safe against table properties: Hadoop trims configuration keys, so a table property named
+   * " storage_handler" (which makes Hive skip the storage handler) passes. Only use it where
+   * nothing better is available: reads on Hive 1 and 2, and HCatalog writes (getRecordWriter).
+   */
   public static void check(Configuration conf) {
     check(conf.get(STORAGE_HANDLER_KEY));
   }
 
-  /** Throws unless the given table properties belong to a BigQuery storage handler table. */
+  /**
+   * Throws unless the given table properties belong to a BigQuery storage handler table. Only use
+   * this with table properties as Hive passes them (for example, to getHiveRecordWriter), never
+   * with a job configuration: Hadoop trims configuration keys, so a table property named "
+   * storage_handler" (which makes Hive skip the storage handler) would pass.
+   */
   public static void check(Properties tableProperties) {
     check(tableProperties == null ? null : tableProperties.getProperty(STORAGE_HANDLER_KEY));
   }
@@ -101,16 +105,10 @@ public final class StorageHandlerCheck {
     }
   }
 
-  /**
-   * Throws unless the job configuration's credential settings match the digest the storage handler
-   * recorded at compile time. A missing digest means the storage handler wasn't called for the
-   * table, so it gets the same error as a missing storage handler.
-   */
-  public static void checkCredentialsDigest(Configuration jobConf) {
-    if (!CredentialsDigest.isPresent(jobConf)) {
-      throw new IllegalArgumentException(errorMessage());
-    }
-    CredentialsDigest.verify(jobConf);
+  static String getSecret(JobConf jobConf, String key) {
+    Credentials credentials = jobConf.getCredentials();
+    byte[] value = credentials == null ? null : credentials.getSecretKey(new Text(key));
+    return value == null || value.length == 0 ? null : new String(value, StandardCharsets.UTF_8);
   }
 
   /**
@@ -126,16 +124,16 @@ public final class StorageHandlerCheck {
    */
   public static void checkAndClaimSplitConf(JobConf jobConf) {
     if (usesJobSecrets()) {
-      Credentials credentials = jobConf.getCredentials();
-      if (credentials.getSecretKey(SPLIT_CLAIM_SECRET) == null) {
+      assertNoCredentialsFiles(jobConf);
+      if (getSecret(jobConf, CredentialsDigest.SPLIT_CLAIM_KEY) == null) {
         throw new IllegalArgumentException(errorMessage());
       }
-      credentials.removeSecretKey(SPLIT_CLAIM_SECRET);
+      jobConf.getCredentials().removeSecretKey(new Text(CredentialsDigest.SPLIT_CLAIM_KEY));
       checkReadCredentialsDigest(jobConf);
     } else {
       check(jobConf);
       jobConf.unset(STORAGE_HANDLER_KEY);
-      checkCredentialsDigest(jobConf);
+      checkWriteCredentialsDigest(jobConf);
     }
   }
 
@@ -146,21 +144,62 @@ public final class StorageHandlerCheck {
    */
   public static void checkReadCredentialsDigest(JobConf jobConf) {
     if (!usesJobSecrets()) {
-      checkCredentialsDigest(jobConf);
+      checkWriteCredentialsDigest(jobConf);
       return;
     }
-    byte[] digest = jobConf.getCredentials().getSecretKey(DIGEST_SECRET);
-    if (digest == null) {
+    assertNoCredentialsFiles(jobConf);
+    String expected = getSecret(jobConf, CredentialsDigest.DIGEST_KEY);
+    if (expected == null) {
       throw new IllegalArgumentException(errorMessage());
     }
-    CredentialsDigest.verify(jobConf, new String(digest, StandardCharsets.UTF_8));
+    CredentialsDigest.verify(jobConf, expected);
+  }
+
+  static final String CREDENTIALS_JSON_KEY = "mapreduce.job.credentials.json";
+
+  static final String CREDENTIALS_BINARY_KEY = "mapreduce.job.credentials.binary";
+
+  static final String CREDENTIALS_FILES_ERROR =
+      "The job configuration sets mapreduce.job.credentials.json or an unexpected"
+          + " mapreduce.job.credentials.binary, which the BigQuery connector doesn't allow. Remove"
+          + " these properties from the tables in the query.";
+
+  /**
+   * Throws if the job configuration makes Hadoop load a local file into the job's credentials,
+   * which could add job secrets that the storage handler didn't record. A table property can set
+   * these keys (Hive copies the output tables' properties into the submitted job's configuration).
+   * The only legitimate case is the credentials file that the launcher of this process provides.
+   */
+  static void assertNoCredentialsFiles(JobConf jobConf) {
+    if (jobConf.get(CREDENTIALS_JSON_KEY) != null) {
+      throw new IllegalArgumentException(CREDENTIALS_FILES_ERROR);
+    }
+    String binary = jobConf.get(CREDENTIALS_BINARY_KEY);
+    if (binary != null && !binary.equals(System.getenv("HADOOP_TOKEN_FILE_LOCATION"))) {
+      throw new IllegalArgumentException(CREDENTIALS_FILES_ERROR);
+    }
+  }
+
+  /**
+   * Throws unless the job configuration's credential settings match the digest the storage handler
+   * recorded as a job property of the output table at compile time (and, on Hive 1 and 2, of the
+   * table being read). A missing digest means the storage handler wasn't called for the table, so
+   * it gets the same error as a missing storage handler.
+   */
+  public static void checkWriteCredentialsDigest(Configuration jobConf) {
+    // getRaw: the recorded value must not go through ${...} expansion
+    String expected = jobConf.getRaw(CredentialsDigest.DIGEST_KEY);
+    if (expected == null) {
+      throw new IllegalArgumentException(errorMessage());
+    }
+    CredentialsDigest.verify(jobConf, expected);
   }
 
   /** Returns the job secrets that the storage handler records for a table being read. */
   public static Map<String, String> createReadJobSecrets(Configuration compileTimeConf) {
     Map<String, String> secrets = new HashMap<>();
-    secrets.put(SPLIT_CLAIM_SECRET.toString(), "true");
-    secrets.put(DIGEST_SECRET.toString(), CredentialsDigest.compute(compileTimeConf));
+    secrets.put(CredentialsDigest.SPLIT_CLAIM_KEY, "true");
+    secrets.put(CredentialsDigest.DIGEST_KEY, CredentialsDigest.compute(compileTimeConf));
     return secrets;
   }
 
@@ -189,7 +228,7 @@ public final class StorageHandlerCheck {
     usesJobSecrets = value;
   }
 
-  static String errorMessage() {
+  public static String errorMessage() {
     return String.format(
         "The BigQuery connector's input format, output format, and SerDe can only be used by tables"
             + " created with STORED BY '%s'. Recreate the table with that clause.",

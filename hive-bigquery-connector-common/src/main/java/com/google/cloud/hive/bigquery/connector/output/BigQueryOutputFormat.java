@@ -48,9 +48,14 @@ public class BigQueryOutputFormat
   public org.apache.hadoop.mapred.RecordWriter<NullWritable, Writable> getRecordWriter(
       FileSystem fileSystem, JobConf jobConf, String hmsDbTableName, Progressable progressable)
       throws IOException {
-    // Must run before anything builds credentials from, or deserializes, the job configuration
+    // Hive always calls getHiveRecordWriter(), which checks the output table's own properties. Only
+    // HCatalog calls this method (DefaultOutputFormatContainer.getRecordWriter), so it can only
+    // check the job configuration: HCatalog copies the storage handler's job properties, but not
+    // the
+    // table properties, into it. Must run before anything builds credentials from, or deserializes,
+    // the job configuration.
     StorageHandlerCheck.check(jobConf);
-    StorageHandlerCheck.checkCredentialsDigest(jobConf);
+    StorageHandlerCheck.checkWriteCredentialsDigest(jobConf);
     return createRecordWriter(jobConf, hmsDbTableName);
   }
 
@@ -84,7 +89,7 @@ public class BigQueryOutputFormat
     // Hive passes the output table's properties here. The job configuration may instead hold the
     // properties of an input table, so it can't be used to check the output table.
     StorageHandlerCheck.check(properties);
-    StorageHandlerCheck.checkCredentialsDigest(jobConf);
+    StorageHandlerCheck.checkWriteCredentialsDigest(jobConf);
     return (RecordWriter) createRecordWriter(jobConf, properties.getProperty("name"));
   }
 

@@ -53,6 +53,8 @@ public final class TablePropertiesValidator {
           "google.cloud.",
           // Location of the connector's work files (job details), and its file system scheme
           "bq.work.dir.",
+          // Local files that Hadoop loads into the job's credentials (job secrets)
+          "mapreduce.job.credentials.",
           // HCatalog job info objects (Java-serialized) and other HCatalog job settings
           HCatConstants.HCAT_KEY_BASE,
           // Internal test hooks
@@ -66,6 +68,7 @@ public final class TablePropertiesValidator {
           HiveBigQueryConfig.QUERY_ID,
           HCatalogUtils.HCAT_OUTPUT_SCHEMA,
           CredentialsDigest.DIGEST_KEY,
+          CredentialsDigest.SPLIT_CLAIM_KEY,
           // Hadoop credential providers, which can hold secrets that other settings refer to
           "hadoop.security.credential.provider.path");
 
