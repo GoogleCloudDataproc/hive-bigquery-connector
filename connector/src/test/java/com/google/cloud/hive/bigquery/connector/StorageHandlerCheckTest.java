@@ -408,6 +408,21 @@ public class StorageHandlerCheckTest {
   }
 
   @Test
+  public void testCommitAndAbortJobWithoutBigQueryOutput(@TempDir File tempDir) throws Exception {
+    // configureJobConf also sets the committer for MapReduce jobs that only read BigQuery tables
+    // (for example, the first stage of a multi-stage insert). Their configuration has no write
+    // digest, and there is nothing to commit or clean up.
+    JobConf jobConf = new JobConf(false);
+    jobConf.set("hive.query.id", "query123");
+    jobConf.set("hadoop.tmp.dir", tempDir.getAbsolutePath());
+    jobConf.set(HiveBigQueryConfig.OUTPUT_TABLES_KEY, "default.mytable");
+    File output = writeJobDetails(jobConf, tempDir, "default.mytable", true);
+    new BigQueryOutputCommitter().commitJob(new JobContextImpl(jobConf, new JobID("test", 1)));
+    new BigQueryOutputCommitter().abortJob(new JobContextImpl(jobConf, new JobID("test", 2)), 1);
+    assertTrue(output.exists());
+  }
+
+  @Test
   public void testCommitJobChecksDigest(@TempDir File tempDir) throws Exception {
     // No job details are written, so a passing check commits nothing
     new BigQueryOutputCommitter()

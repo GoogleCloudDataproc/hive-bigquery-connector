@@ -17,6 +17,7 @@ package com.google.cloud.hive.bigquery.connector.output;
 
 import com.google.cloud.hive.bigquery.connector.JobDetails;
 import com.google.cloud.hive.bigquery.connector.StorageHandlerCheck;
+import com.google.cloud.hive.bigquery.connector.config.CredentialsDigest;
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConfig;
 import com.google.cloud.hive.bigquery.connector.output.direct.DirectOutputCommitter;
 import com.google.cloud.hive.bigquery.connector.output.indirect.IndirectOutputCommitter;
@@ -68,6 +69,13 @@ public class BigQueryOutputCommitter extends OutputCommitter {
     // On MapReduce, Hadoop's output spec check copies the properties of every output table of the
     // job (only for keys not set yet) into this configuration. Make sure no other table changed
     // the settings the connector uses before reading the job details or using its credentials.
+    if (jobConf.getRaw(CredentialsDigest.DIGEST_KEY) == null) {
+      // No BigQuery output table in this job (the committer is also set for jobs that only read
+      // BigQuery tables), so there's nothing for the connector to commit.
+      LOG.info("No BigQuery output in job {}, nothing to commit", jobContext.getJobID());
+      super.commitJob(jobContext);
+      return;
+    }
     StorageHandlerCheck.checkWriteCredentialsDigest(jobConf);
     Set<String> outputTables = getOutputTables(jobConf);
     LOG.info("Committing job {} with output tables {}", jobContext.getJobID(), outputTables);
@@ -90,6 +98,11 @@ public class BigQueryOutputCommitter extends OutputCommitter {
     JobConf jobConf = jobContext.getJobConf();
     // See commitJob. Without a matching digest, skip the cleanup that uses the connector's
     // credentials rather than fail the abort.
+    if (jobConf.getRaw(CredentialsDigest.DIGEST_KEY) == null) {
+      LOG.debug("No BigQuery output in job {}, nothing to abort", jobContext.getJobID());
+      super.abortJob(jobContext, status);
+      return;
+    }
     try {
       StorageHandlerCheck.checkWriteCredentialsDigest(jobConf);
     } catch (IllegalArgumentException e) {

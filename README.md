@@ -668,10 +668,22 @@ BigQuery table.
 
 The connector also fails a query if another table in it (for example, a table that doesn't use the
 BigQuery storage handler) sets credential properties as table properties. To detect this, it
-compares the credential, GCS connector, and work directory properties in the job configuration with
-those that HiveServer2 had when it compiled the query. So keep these properties the same in the
-HiveServer2 and worker configurations, and don't add them to `hive.conf.hidden.list`: Hive blanks
-hidden properties in job configurations, so such queries fail.
+compares the credential, GCS connector (`fs.gs.*` and `google.cloud.*`), and work directory
+properties in the job configuration with those that HiveServer2 had when it compiled the query. So
+keep these properties the same in the HiveServer2 and worker configurations, and don't add any of
+them (for example, `bq.credentials.key`, `fs.gs.encryption.key`, or
+`google.cloud.auth.service.account.json.keyfile`) to `hive.conf.hidden.list`: Hive blanks hidden
+properties in job configurations, so such queries fail.
+
+For the same reason, the connector refuses to read tables in jobs whose configuration sets
+`mapreduce.job.credentials.json`, or a `mapreduce.job.credentials.binary` file other than the
+`HADOOP_TOKEN_FILE_LOCATION` environment variable. Launchers that set
+`mapreduce.job.credentials.binary` themselves (for example, Oozie) may also make tasks that only
+read BigQuery tables fail when they access GCS with the connector's credentials.
+
+If a write job fails before the connector can clean up, temporary files of the `indirect` write
+method may remain in `bq.temp.gcs.path`. Consider a GCS lifecycle rule on that location to delete
+old files.
 
 To keep end users from changing these properties with `SET` statements, we also recommend that you:
 

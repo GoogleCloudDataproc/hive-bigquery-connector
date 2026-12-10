@@ -639,4 +639,33 @@ public class TablePropertiesSecurityIntegrationTests extends IntegrationTestsBas
         "SELECT number, COUNT(*) FROM " + NATIVE_TABLE_NAME + " GROUP BY number",
         STORAGE_HANDLER_REQUIRED);
   }
+
+  /**
+   * On MapReduce, the storage handler also sets its committer for stages that only read BigQuery
+   * tables (here, the join stage before the final sort and write). Those stages have no write
+   * digest and must still commit.
+   */
+  @Test
+  public void testMultiStageMapReduceWrite() {
+    hive.setHiveConfValue("hive.auto.convert.join", "false");
+    initHive("mr");
+    createConnectorTableWithData();
+    createExternalTable(
+        ANOTHER_TEST_TABLE_NAME, HIVE_ANOTHER_TEST_TABLE_DDL, BIGQUERY_ANOTHER_TEST_TABLE_DDL);
+    runHiveQuery(
+        String.join(
+            "\n",
+            "INSERT INTO " + ANOTHER_TEST_TABLE_NAME,
+            "SELECT a.number, b.text FROM " + TEST_TABLE_NAME + " a",
+            "JOIN " + TEST_TABLE_NAME + " b ON a.number = b.number",
+            "ORDER BY a.number"));
+    assertEquals(
+        1L,
+        runBqQuery("SELECT COUNT(*) FROM `${dataset}." + ANOTHER_TEST_TABLE_NAME + "`")
+            .getValues()
+            .iterator()
+            .next()
+            .get(0)
+            .getLongValue());
+  }
 }
