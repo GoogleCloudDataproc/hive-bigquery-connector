@@ -16,16 +16,24 @@
 package com.google.cloud.hive.bigquery.connector;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.google.cloud.hive.bigquery.connector.config.CredentialsDigest;
 import com.google.cloud.hive.bigquery.connector.input.BigQueryInputFormat;
 import com.google.cloud.hive.bigquery.connector.input.BigQueryInputSplit;
+import java.io.IOException;
+import java.io.ObjectInputStream;
+import java.io.Serializable;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import org.apache.hadoop.io.Text;
 import org.apache.hadoop.mapred.JobConf;
+import org.apache.hive.hcatalog.common.HCatConstants;
+import org.apache.hive.hcatalog.common.HCatUtil;
+import org.apache.hive.hcatalog.mapreduce.HCatalogJobInfoTestFactory;
+import org.apache.hive.hcatalog.mapreduce.InputJobInfo;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -226,5 +234,53 @@ public class StorageHandlerCheckJobSecretsTest {
                 new BigQueryInputFormat().getRecordReader(new BigQueryInputSplit(), jobConf, null));
     assertEquals(
         false, StorageHandlerCheck.CREDENTIALS_FILES_ERROR.equals(e.getMessage()), e.getMessage());
+  }
+
+  /**
+   * Stands in for a deserialization gadget smuggled inside InputJobInfo's compressed partitions
+   * list (which InputJobInfo.readObject reads through an unfiltered nested ObjectInputStream).
+   */
+  static class NestedPartitionGadget implements Serializable {
+    private static final long serialVersionUID = 1L;
+    static volatile boolean deserialized = false;
+
+    private void readObject(ObjectInputStream in) throws IOException, ClassNotFoundException {
+      in.defaultReadObject();
+      deserialized = true;
+    }
+  }
+
+  /**
+   * Another table in the same MR or Tez job can copy mapreduce.lib.hcat.job.info into the job
+   * configuration without changing covered credential settings. BigQueryInputFormat must never
+   * deserialize InputJobInfo from the job configuration.
+   */
+  @Test
+  public void testInputFormatNeverDeserializesHCatalogInputJobInfo() throws Exception {
+    NestedPartitionGadget.deserialized = false;
+    InputJobInfo maliciousInfo =
+        HCatalogJobInfoTestFactory.createInputJobInfoWithPartitionElement(
+            new NestedPartitionGadget());
+    String payload = HCatUtil.serialize(maliciousInfo);
+
+    JobConf compileTimeConf = new JobConf(false);
+    // Makes BigQuery client creation fail fast without network calls once checks pass
+    compileTimeConf.set("bq.access.token.provider.fqcn", "com.example.DoesNotExist");
+    JobConf jobConf = new JobConf(compileTimeConf);
+    addJobSecrets(jobConf, StorageHandlerCheck.createReadJobSecrets(compileTimeConf));
+    jobConf.set(HCatConstants.HCAT_KEY_JOB_INFO, payload);
+
+    BigQueryInputFormat inputFormat = new BigQueryInputFormat();
+    assertThrows(RuntimeException.class, () -> inputFormat.getSplits(jobConf, 1));
+    assertFalse(
+        NestedPartitionGadget.deserialized,
+        "getSplits must not deserialize mapreduce.lib.hcat.job.info");
+
+    assertThrows(
+        RuntimeException.class,
+        () -> inputFormat.getRecordReader(new BigQueryInputSplit(), jobConf, null));
+    assertFalse(
+        NestedPartitionGadget.deserialized,
+        "getRecordReader must not deserialize mapreduce.lib.hcat.job.info");
   }
 }

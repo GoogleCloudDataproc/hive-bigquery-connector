@@ -20,14 +20,12 @@ import com.google.cloud.hive.bigquery.connector.StorageHandlerCheck;
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConfig;
 import com.google.cloud.hive.bigquery.connector.input.arrow.ArrowRecordReader;
 import com.google.cloud.hive.bigquery.connector.input.avro.AvroRecordReader;
-import com.google.cloud.hive.bigquery.connector.utils.hcatalog.HCatalogUtils;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.hive.ql.io.CombineHiveInputFormat;
 import org.apache.hadoop.io.NullWritable;
 import org.apache.hadoop.io.ObjectWritable;
 import org.apache.hadoop.mapred.*;
-import org.apache.hive.hcatalog.mapreduce.InputJobInfo;
 
 public class BigQueryInputFormat
     implements InputFormat<NullWritable, ObjectWritable>,
@@ -44,12 +42,8 @@ public class BigQueryInputFormat
    */
   @Override
   public InputSplit[] getSplits(JobConf jobConf, int numSplits) {
-    // Must run before anything builds credentials from, or deserializes, the job configuration
+    // Must run before anything builds credentials from the job configuration
     StorageHandlerCheck.checkAndClaimSplitConf(jobConf);
-    if (HCatalogUtils.isHCatalogInputJob(jobConf)) {
-      InputJobInfo inputJobInfo = HCatalogUtils.getHCatalogInputJobInfo(jobConf);
-      HCatalogUtils.updateHadoopConfForHCatalog(jobConf, inputJobInfo.getTableInfo());
-    }
     return BigQueryInputSplit.createSplitsFromBigQueryReadStreams(jobConf, numSplits);
   }
 
@@ -64,10 +58,6 @@ public class BigQueryInputFormat
           "The BigQuery connector's input format can only read splits that it created");
     }
     StorageHandlerCheck.checkReadCredentialsDigest(jobConf);
-    if (HCatalogUtils.isHCatalogInputJob(jobConf)) {
-      InputJobInfo inputJobInfo = HCatalogUtils.getHCatalogInputJobInfo(jobConf);
-      HCatalogUtils.updateHadoopConfForHCatalog(jobConf, inputJobInfo.getTableInfo());
-    }
     DataFormat readDataFormat = HiveBigQueryConfig.from(jobConf).getReadDataFormat();
     if (readDataFormat.equals(DataFormat.ARROW)) {
       return new ArrowRecordReader((BigQueryInputSplit) inputSplit, jobConf);

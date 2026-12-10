@@ -38,33 +38,34 @@ public class HCatalogUtils {
   public static final String HCAT_OUTPUT_ID_HASH = "mapreduce.lib.hcatoutput.id";
   public static final String HCAT_OUTPUT_SCHEMA = "hcat.output.schema";
 
-  public static boolean isHCatalogInputJob(Configuration conf) {
-    return conf.get(HCatConstants.HCAT_KEY_JOB_INFO, "").trim().length() > 0;
-  }
-
   public static boolean isHCatalogOutputJob(Configuration conf) {
     return conf.get(HCatConstants.HCAT_KEY_OUTPUT_INFO, "").trim().length() > 0;
   }
 
-  /** Deserializes the HCatalog job information object from the Hadoop conf. */
-  public static InputJobInfo getHCatalogInputJobInfo(Configuration conf) {
-    return deserializeJobInfo(
-        conf, HCatConstants.HCAT_KEY_JOB_INFO, InputJobInfo.class, "HCatalog input job info");
+  /**
+   * Deserializes an HCatalog {@link InputJobInfo} value (from {@code tableDesc.getJobProperties()}
+   * during {@code configureInputJobProperties}).
+   */
+  public static InputJobInfo deserializeHCatalogInputJobInfo(String serialized) {
+    return deserializeJobInfoValue(
+        serialized, HCatConstants.HCAT_KEY_JOB_INFO, InputJobInfo.class, "HCatalog input job info");
   }
 
   /** Deserializes the HCatalog output job information object from the Hadoop conf. */
   public static OutputJobInfo getHCatalogOutputJobInfo(Configuration conf) {
-    return deserializeJobInfo(
-        conf, HCatConstants.HCAT_KEY_OUTPUT_INFO, OutputJobInfo.class, "HCatalog output job info");
+    return deserializeJobInfoValue(
+        conf.get(HCatConstants.HCAT_KEY_OUTPUT_INFO),
+        HCatConstants.HCAT_KEY_OUTPUT_INFO,
+        OutputJobInfo.class,
+        "HCatalog output job info");
   }
 
   /**
    * Same as {@code HCatUtil.deserialize()}, but only lets the classes that make up HCatalog job
    * info objects be deserialized. See {@link HCatalogObjectInputStream}.
    */
-  private static <T> T deserializeJobInfo(
-      Configuration conf, String key, Class<T> expectedClass, String description) {
-    String value = conf.get(key);
+  private static <T> T deserializeJobInfoValue(
+      String value, String key, Class<T> expectedClass, String description) {
     if (value == null || value.isEmpty()) {
       return null;
     }
@@ -93,13 +94,15 @@ public class HCatalogUtils {
   }
 
   /**
-   * If we're using HCatalog, set some needed Hadoop conf properties. Those properties would
-   * otherwise already be set automatically by Hive outside of using HCatalog.
+   * Puts the Hive table schema and location properties needed by {@code BigQueryInputFormat} and
+   * its record readers into {@code jobProperties}, which HCatalog copies into the split and task
+   * job configurations.
    */
-  public static void updateHadoopConfForHCatalog(Configuration conf, HCatTableInfo tableInfo) {
+  public static void putTableInfoJobProperties(
+      Map<String, String> jobProperties, HCatTableInfo tableInfo) {
     Properties properties = createProperties(tableInfo);
-    for (Map.Entry<Object, Object> entry : properties.entrySet()) {
-      conf.set(entry.getKey().toString(), entry.getValue().toString());
+    for (String key : properties.stringPropertyNames()) {
+      jobProperties.put(key, properties.getProperty(key));
     }
   }
 
@@ -110,7 +113,9 @@ public class HCatalogUtils {
 
   private static Properties createProperties(HCatTableInfo tableInfo) {
     Properties properties = new Properties();
-    properties.put(hive_metastoreConstants.META_TABLE_LOCATION, tableInfo.getTableLocation());
+    if (tableInfo.getTableLocation() != null) {
+      properties.put(hive_metastoreConstants.META_TABLE_LOCATION, tableInfo.getTableLocation());
+    }
     properties.put(HiveBigQueryConfig.HIVE_COLUMN_NAME_DELIMITER, String.valueOf(SerDeUtils.COMMA));
     properties.put(
         serdeConstants.LIST_COLUMNS,

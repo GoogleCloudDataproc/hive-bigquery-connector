@@ -84,13 +84,13 @@ public class BigQueryStorageHandlerTest extends BigQueryStorageHandlerTestBase {
   }
 
   @Test
-  public void testHCatalogGetsSecretsInItsJobConf() {
+  public void testHCatalogGetsSecretsInItsJobConf() throws Exception {
     // HCatalog calls configureInputJobProperties() (not configureInputJobCredentials()) with the
     // HCatalog job info in the table descriptor's job properties
     JobConf jobConf = new JobConf(false);
     TableDesc tableDesc = tableDesc();
     Map<String, String> hcatalogJobProperties = new HashMap<>();
-    hcatalogJobProperties.put("mapreduce.lib.hcat.job.info", "serialized job info");
+    hcatalogJobProperties.put("mapreduce.lib.hcat.job.info", serializedSampleInputJobInfo());
     tableDesc.setJobProperties(hcatalogJobProperties);
     handlerWithJobConf(jobConf).configureInputJobProperties(tableDesc, new HashMap<>());
     assertThat(new String(secret(jobConf, "bq.connector.split.claim"), StandardCharsets.UTF_8))

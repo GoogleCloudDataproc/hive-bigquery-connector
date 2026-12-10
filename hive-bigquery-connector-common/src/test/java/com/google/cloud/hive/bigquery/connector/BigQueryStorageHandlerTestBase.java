@@ -21,11 +21,22 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import com.google.cloud.hive.bigquery.connector.config.CredentialsDigest;
 import com.google.cloud.hive.bigquery.connector.input.BigQueryInputFormat;
 import com.google.cloud.hive.bigquery.connector.output.BigQueryOutputFormat;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Properties;
 import org.apache.hadoop.conf.Configuration;
+import org.apache.hadoop.hive.metastore.api.FieldSchema;
+import org.apache.hadoop.hive.metastore.api.SerDeInfo;
+import org.apache.hadoop.hive.metastore.api.StorageDescriptor;
+import org.apache.hadoop.hive.metastore.api.Table;
 import org.apache.hadoop.hive.ql.plan.TableDesc;
+import org.apache.hadoop.mapred.JobConf;
+import org.apache.hive.hcatalog.common.HCatConstants;
+import org.apache.hive.hcatalog.common.HCatUtil;
+import org.apache.hive.hcatalog.mapreduce.HCatalogJobInfoTestFactory;
+import org.apache.hive.hcatalog.mapreduce.InputJobInfo;
 import org.junit.jupiter.api.Test;
 
 public abstract class BigQueryStorageHandlerTestBase {
@@ -178,5 +189,56 @@ public abstract class BigQueryStorageHandlerTestBase {
             () -> storageHandler.configureOutputJobProperties(tableDesc, new HashMap<>()));
     assertMessageHasKeysButNotValue(
         exception, "[mapreduce.lib.hcatoutput.info]", "('mapreduce.lib.hcatoutput.info')");
+  }
+
+  protected static String serializedSampleInputJobInfo() throws Exception {
+    StorageDescriptor sd = new StorageDescriptor();
+    sd.setCols(
+        Arrays.asList(
+            new FieldSchema("number", "bigint", null), new FieldSchema("text", "string", null)));
+    sd.setLocation("file:/tmp/warehouse/mytable");
+    sd.setSerdeInfo(new SerDeInfo(null, BigQuerySerDe.class.getName(), new HashMap<>()));
+    sd.setBucketCols(new ArrayList<>());
+    sd.setSortCols(new ArrayList<>());
+    sd.setParameters(new HashMap<>());
+    Table table = new Table();
+    table.setDbName("default");
+    table.setTableName("mytable");
+    table.setOwner("test");
+    table.setTableType("EXTERNAL_TABLE");
+    table.setSd(sd);
+    table.setPartitionKeys(new ArrayList<>());
+    Map<String, String> parameters = new HashMap<>();
+    parameters.put("bq.table", "myproject.mydataset.mytable");
+    parameters.put("storage_handler", StorageHandlerCheck.STORAGE_HANDLER_CLASS);
+    table.setParameters(parameters);
+    InputJobInfo inputJobInfo =
+        HCatalogJobInfoTestFactory.createInputJobInfo(table, new Properties());
+    return HCatUtil.serialize(inputJobInfo);
+  }
+
+  @Test
+  public void testConfigureInputJobPropertiesExtractsHCatalogTableInfoIntoJobProperties()
+      throws Exception {
+    BigQueryStorageHandlerBase storageHandler = createStorageHandler();
+    JobConf jobConf = new JobConf(false);
+    storageHandler.setConf(jobConf);
+    TableDesc tableDesc = createTableDesc();
+    Map<String, String> hcatJobProps = new HashMap<>();
+    hcatJobProps.put(HCatConstants.HCAT_KEY_JOB_INFO, serializedSampleInputJobInfo());
+    tableDesc.setJobProperties(hcatJobProps);
+
+    Map<String, String> jobProperties = new HashMap<>();
+    storageHandler.configureInputJobProperties(tableDesc, jobProperties);
+
+    assertThat(jobProperties.get("location")).isEqualTo("file:/tmp/warehouse/mytable");
+    assertThat(jobProperties.get("columns")).isEqualTo("number,text");
+    assertThat(jobProperties.get("columns.types")).isEqualTo("bigint:string");
+    assertThat(jobProperties.get("column.name.delimiter")).isEqualTo(",");
+    assertThat(jobProperties.get("bq.table")).isEqualTo("myproject.mydataset.mytable");
+    assertThat(jobProperties.get("storage_handler"))
+        .isEqualTo(StorageHandlerCheck.STORAGE_HANDLER_CLASS);
+    assertThat(jobProperties.get(CredentialsDigest.DIGEST_KEY))
+        .isEqualTo(CredentialsDigest.compute(jobConf));
   }
 }

@@ -31,12 +31,13 @@ import java.io.ObjectStreamClass;
  * <p>This is a {@code resolveClass} override rather than an {@code ObjectInputFilter} so that it
  * works on Java 8.
  *
- * <p>Limitation: {@code InputJobInfo.readObject} reads its {@code partitions} field through a
- * nested {@code ObjectInputStream} that it creates itself, so this allowlist doesn't apply to that
- * nested stream on Java 8. The real fix is that the storage handler rejects HCatalog keys in table
- * properties at query compile time. Stopping the deserialization of {@code InputJobInfo} in {@code
- * getSplits} and {@code getRecordReader} altogether would close this gap and is a possible
- * follow-up.
+ * <p>Note on {@code InputJobInfo}: {@code InputJobInfo.readObject} reads its {@code partitions}
+ * field through a nested {@code ObjectInputStream} that it creates itself, so this allowlist
+ * doesn't apply to that nested stream on Java 8. For this reason, {@code BigQueryInputFormat} never
+ * deserializes {@code mapreduce.lib.hcat.job.info} from the job configuration at split or task
+ * time; {@code InputJobInfo} is only deserialized once in {@code configureInputJobProperties} from
+ * HCatalog's in-process {@code TableDesc.getJobProperties()} (where {@code partitions} hasn't been
+ * populated yet).
  *
  * <p>Accepted risk: the allowlist includes {@code ArrayList} and {@code HashMap}, so a crafted
  * object graph (for example deeply nested lists used as map keys) can make deserialization spend

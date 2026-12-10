@@ -70,6 +70,7 @@ import org.apache.hadoop.mapred.JobContext;
 import org.apache.hadoop.mapred.OutputFormat;
 import org.apache.hadoop.security.Credentials;
 import org.apache.hive.hcatalog.common.HCatConstants;
+import org.apache.hive.hcatalog.mapreduce.InputJobInfo;
 import org.apache.hive.hcatalog.mapreduce.OutputJobInfo;
 
 /** Main entrypoint for Hive/BigQuery interactions. */
@@ -381,15 +382,29 @@ public abstract class BigQueryStorageHandlerBase
   @Override
   public void configureInputJobProperties(TableDesc tableDesc, Map<String, String> jobProperties) {
     validateTableAndRecordJobProperties(tableDesc, jobProperties);
-    recordReadJobSecretsForHCatalog(tableDesc);
-    // Special case for HCatalog
+    // Special case for HCatalog: HCatalog puts InputJobInfo in tableDesc.getJobProperties()
+    // in-process (table properties can't populate TableDesc.jobProperties, and the key is a denied
+    // table property anyway). Extract the needed table properties and schema/location properties
+    // into jobProperties once here so BigQueryInputFormat never has to deserialize
+    // mapreduce.lib.hcat.job.info from the job configuration at split or task time.
     if (tableDesc.getJobProperties() != null
         && tableDesc.getJobProperties().containsKey(HCatConstants.HCAT_KEY_JOB_INFO)) {
-      // Set the table properties in the Hadoop conf. Hive normally does this automatically, however
-      // this doesn't get done when using HCatalog (e.g. with Pig), so we do it explicitly here.
-      for (String property : tableDesc.getProperties().stringPropertyNames()) {
-        conf.set(property, tableDesc.getProperties().getProperty(property));
+      String serializedInputJobInfo =
+          tableDesc.getJobProperties().get(HCatConstants.HCAT_KEY_JOB_INFO);
+      InputJobInfo inputJobInfo =
+          HCatalogUtils.deserializeHCatalogInputJobInfo(serializedInputJobInfo);
+      if (jobProperties != null) {
+        for (String property : tableDesc.getProperties().stringPropertyNames()) {
+          if (!property.equals(hive_metastoreConstants.META_TABLE_STORAGE)
+              && !property.equals(CredentialsDigest.DIGEST_KEY)) {
+            jobProperties.put(property, tableDesc.getProperties().getProperty(property));
+          }
+        }
+        if (inputJobInfo != null && inputJobInfo.getTableInfo() != null) {
+          HCatalogUtils.putTableInfoJobProperties(jobProperties, inputJobInfo.getTableInfo());
+        }
       }
+      recordReadJobSecretsForHCatalog(tableDesc);
     }
   }
 

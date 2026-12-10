@@ -168,9 +168,7 @@ public abstract class HCatalogUtilsTestBase {
     String serialized = HCatUtil.serialize(original);
     assertAllClassesAllowed(serialized);
 
-    InputJobInfo inputJobInfo =
-        HCatalogUtils.getHCatalogInputJobInfo(
-            confWith(HCatConstants.HCAT_KEY_JOB_INFO, serialized));
+    InputJobInfo inputJobInfo = HCatalogUtils.deserializeHCatalogInputJobInfo(serialized);
     assertThat(inputJobInfo.getDatabaseName()).isEqualTo("default");
     assertThat(inputJobInfo.getTableName()).isEqualTo("all_types");
     assertThat(inputJobInfo.getProperties().getProperty("some.property")).isEqualTo("some value");
@@ -207,9 +205,7 @@ public abstract class HCatalogUtilsTestBase {
     RuntimeException exception =
         assertThrows(
             RuntimeException.class,
-            () ->
-                HCatalogUtils.getHCatalogInputJobInfo(
-                    confWith(HCatConstants.HCAT_KEY_JOB_INFO, serialized)));
+            () -> HCatalogUtils.deserializeHCatalogInputJobInfo(serialized));
     assertThat(exception)
         .hasMessageThat()
         .isEqualTo(
@@ -248,9 +244,7 @@ public abstract class HCatalogUtilsTestBase {
     RuntimeException exception =
         assertThrows(
             RuntimeException.class,
-            () ->
-                HCatalogUtils.getHCatalogInputJobInfo(
-                    confWith(HCatConstants.HCAT_KEY_JOB_INFO, serialized)));
+            () -> HCatalogUtils.deserializeHCatalogInputJobInfo(serialized));
     assertThat(exception).hasMessageThat().contains(Gadget.class.getName());
     assertThat(Gadget.deserialized).isFalse();
   }
@@ -267,9 +261,7 @@ public abstract class HCatalogUtilsTestBase {
     RuntimeException exception =
         assertThrows(
             RuntimeException.class,
-            () ->
-                HCatalogUtils.getHCatalogInputJobInfo(
-                    confWith(HCatConstants.HCAT_KEY_JOB_INFO, serialized)));
+            () -> HCatalogUtils.deserializeHCatalogInputJobInfo(serialized));
     assertThat(exception)
         .hasMessageThat()
         .contains("Proxy classes are not allowed in HCatalog job info objects");
@@ -281,9 +273,7 @@ public abstract class HCatalogUtilsTestBase {
     RuntimeException exception =
         assertThrows(
             RuntimeException.class,
-            () ->
-                HCatalogUtils.getHCatalogInputJobInfo(
-                    confWith(HCatConstants.HCAT_KEY_JOB_INFO, serialized)));
+            () -> HCatalogUtils.deserializeHCatalogInputJobInfo(serialized));
     assertThat(exception)
         .hasMessageThat()
         .isEqualTo(
@@ -310,9 +300,7 @@ public abstract class HCatalogUtilsTestBase {
     RuntimeException exception =
         assertThrows(
             RuntimeException.class,
-            () ->
-                HCatalogUtils.getHCatalogInputJobInfo(
-                    confWith(HCatConstants.HCAT_KEY_JOB_INFO, serialized)));
+            () -> HCatalogUtils.deserializeHCatalogInputJobInfo(serialized));
     assertThat(exception)
         .hasMessageThat()
         .isEqualTo(

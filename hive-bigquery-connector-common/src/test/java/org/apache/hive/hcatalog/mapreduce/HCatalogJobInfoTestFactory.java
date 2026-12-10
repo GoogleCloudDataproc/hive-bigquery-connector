@@ -38,6 +38,20 @@ public class HCatalogJobInfoTestFactory {
     return inputJobInfo;
   }
 
+  /**
+   * Builds an InputJobInfo whose compressed partitions list holds an arbitrary object (for testing
+   * that BigQueryInputFormat never deserializes mapreduce.lib.hcat.job.info, which would open an
+   * unfiltered nested ObjectInputStream inside InputJobInfo.readObject).
+   */
+  @SuppressWarnings({"rawtypes", "unchecked"})
+  public static InputJobInfo createInputJobInfoWithPartitionElement(Object element) {
+    InputJobInfo inputJobInfo = InputJobInfo.create("default", "t", null, new Properties());
+    ArrayList raw = new ArrayList();
+    raw.add(element);
+    inputJobInfo.setPartitions(raw);
+    return inputJobInfo;
+  }
+
   public static OutputJobInfo createOutputJobInfo(Table table, Map<String, String> partitionValues)
       throws IOException {
     OutputJobInfo outputJobInfo =
