@@ -141,28 +141,30 @@ public final class StorageHandlerCheck {
   }
 
   /**
-   * Throws unless the job configuration's credential settings match the digest the storage handler
-   * recorded as a job secret at compile time. A missing digest means the storage handler wasn't
-   * called for the table, so it gets the same error as a missing storage handler.
+   * Throws unless the job configuration's read-scoped settings (credentials and view
+   * materialization) match the digest the storage handler recorded as a job secret at compile time.
+   * A missing digest means the storage handler wasn't called for the table, so it gets the same
+   * error as a missing storage handler.
    */
   public static void checkReadCredentialsDigest(JobConf jobConf) {
-    String expected = getSecret(jobConf, CredentialsDigest.DIGEST_KEY);
+    String expected = getSecret(jobConf, CredentialsDigest.READ_DIGEST_KEY);
     if (expected == null) {
       throw new IllegalArgumentException(errorMessage());
     }
-    CredentialsDigest.verify(jobConf, expected);
+    CredentialsDigest.verify(jobConf, expected, CredentialsDigest.Scope.READ);
   }
 
   /**
-   * Throws unless the job configuration's credential settings match the digest the storage handler
-   * recorded as a job property of the output table at compile time.
+   * Throws unless the job configuration's write-scoped settings (credentials and staging/write
+   * options) match the digest the storage handler recorded as a job property of the output table at
+   * compile time.
    */
   public static void checkWriteCredentialsDigest(Configuration jobConf) {
     String expected = jobConf.getRaw(CredentialsDigest.DIGEST_KEY);
     if (expected == null) {
       throw new IllegalArgumentException(errorMessage());
     }
-    CredentialsDigest.verify(jobConf, expected);
+    CredentialsDigest.verify(jobConf, expected, CredentialsDigest.Scope.WRITE);
   }
 
   /**
@@ -172,10 +174,14 @@ public final class StorageHandlerCheck {
    */
   public static void checkGcsAccessTokenProviderConf(Configuration conf) {
     // Secrets planted from a credentials file can't be trusted, so fall back to the write digest.
+    // Use Scope.CREDENTIALS (the shared cluster-only subset) for the read secret so reduce tasks in
+    // MR jobs reading a view with table-level materialization properties still pass even though
+    // job.xml doesn't carry the input table's properties.
     if (conf instanceof JobConf
         && !hasUntrustedCredentialsFiles(conf)
         && getSecret((JobConf) conf, CredentialsDigest.DIGEST_KEY) != null) {
-      checkReadCredentialsDigest((JobConf) conf);
+      String expected = getSecret((JobConf) conf, CredentialsDigest.DIGEST_KEY);
+      CredentialsDigest.verify(conf, expected, CredentialsDigest.Scope.CREDENTIALS);
     } else {
       checkWriteCredentialsDigest(conf);
     }
@@ -189,7 +195,9 @@ public final class StorageHandlerCheck {
   public static Configuration trustedGcsConf(Configuration trustedConf) {
     Configuration gcsConf = new Configuration(trustedConf);
     BigQueryStorageHandler.setGCSAccessTokenProvider(gcsConf);
-    gcsConf.set(CredentialsDigest.DIGEST_KEY, CredentialsDigest.compute(gcsConf));
+    gcsConf.set(
+        CredentialsDigest.DIGEST_KEY,
+        CredentialsDigest.compute(gcsConf, CredentialsDigest.Scope.WRITE));
     return gcsConf;
   }
 

@@ -106,17 +106,27 @@ public class BigQueryStorageHandlerTest {
   }
 
   @Test
-  public void testConfigureInputJobCredentialsRecordsClaimAndDigest() {
+  public void testConfigureInputJobCredentialsRecordsClaimAndDigests() {
     BigQueryStorageHandler handler = createHandler();
     handler.getConf().set("bq.impersonation.service.account", "sa@example.iam.gserviceaccount.com");
+    TableDesc tableDesc = createTableDesc("comment");
+    tableDesc.getProperties().setProperty("viewsEnabled", "true");
+    tableDesc.getProperties().setProperty("materializationDataset", "my_ds");
+    Map<String, String> jobProperties = new HashMap<>();
     Map<String, String> secrets = new HashMap<>();
-    handler.configureInputJobCredentials(createTableDesc("comment"), secrets);
+    handler.configureInputJobProperties(tableDesc, jobProperties);
+    handler.configureInputJobCredentials(tableDesc, secrets);
+    assertEquals(
+        ImmutableMap.of("viewsEnabled", "true", "materializationDataset", "my_ds"), jobProperties);
     assertEquals(
         ImmutableMap.of(
             "bq.connector.split.claim",
             "true",
             "bq.connector.credentials.digest",
-            CredentialsDigest.compute(handler.getConf())),
+            CredentialsDigest.compute(handler.getConf(), CredentialsDigest.Scope.CREDENTIALS),
+            "bq.connector.read.digest",
+            CredentialsDigest.compute(
+                handler.getConf(), tableDesc.getProperties(), CredentialsDigest.Scope.READ)),
         secrets);
   }
 
@@ -193,15 +203,32 @@ public class BigQueryStorageHandlerTest {
   }
 
   @Test
-  public void testConfigureOutputJobPropertiesRecordsCredentialsDigest(@TempDir File tempDir) {
+  public void testConfigureOutputJobPropertiesRecordsCredentialsDigest(@TempDir File tempDir)
+      throws Exception {
     BigQueryStorageHandler handler = createHandler();
     handler.getConf().set("hive.query.id", "query123");
     handler.getConf().set("hadoop.tmp.dir", tempDir.getAbsolutePath());
     handler.getConf().set("bq.impersonation.service.account", "sa@example.iam.gserviceaccount.com");
-    String expected = CredentialsDigest.compute(handler.getConf());
+    TableDesc tableDesc = createTableDesc("comment");
+    tableDesc.getProperties().setProperty("bq.write.method", "indirect");
+    tableDesc.getProperties().setProperty("bq.temp.gcs.path", "gs://table-bucket/tmp");
+    String expected =
+        CredentialsDigest.compute(
+            handler.getConf(), tableDesc.getProperties(), CredentialsDigest.Scope.WRITE);
     Map<String, String> jobProperties = new HashMap<>();
-    handler.configureOutputJobProperties(createTableDesc("comment"), jobProperties);
+    handler.configureOutputJobProperties(tableDesc, jobProperties);
     assertEquals(expected, jobProperties.get("bq.connector.credentials.digest"));
+
+    // Session wins on fill-only write overlay
+    handler.getConf().set("bq.temp.gcs.path", "gs://session-bucket/tmp");
+    Map<String, String> sessionWinsProps = new HashMap<>();
+    handler.configureOutputJobProperties(tableDesc, sessionWinsProps);
+    tableDesc.setJobProperties(sessionWinsProps);
+    JobConf writeConf = new JobConf(handler.getConf());
+    org.apache.hadoop.hive.ql.exec.Utilities.copyTableJobPropertiesToConf(tableDesc, writeConf);
+    assertEquals("gs://session-bucket/tmp", writeConf.get("bq.temp.gcs.path"));
+    assertEquals("indirect", writeConf.get("bq.write.method"));
+    StorageHandlerCheck.checkWriteCredentialsDigest(writeConf);
   }
 
   @Test

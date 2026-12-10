@@ -522,7 +522,9 @@ public class TablePropertiesSecurityIntegrationTests extends IntegrationTestsBas
       properties.append(String.format("'%s'='%s', ", keyValues[i], keyValues[i + 1]));
     }
     String forgedDigest =
-        com.google.cloud.hive.bigquery.connector.config.CredentialsDigest.compute(forgedConf);
+        com.google.cloud.hive.bigquery.connector.config.CredentialsDigest.compute(
+            forgedConf,
+            com.google.cloud.hive.bigquery.connector.config.CredentialsDigest.Scope.WRITE);
     runHiveQuery(
         String.join(
             "\n",
@@ -625,7 +627,9 @@ public class TablePropertiesSecurityIntegrationTests extends IntegrationTestsBas
         forgedConf);
     forgedConf.set("bq.access.token.provider.fqcn", "com.example.DoesNotExist");
     String forgedDigest =
-        com.google.cloud.hive.bigquery.connector.config.CredentialsDigest.compute(forgedConf);
+        com.google.cloud.hive.bigquery.connector.config.CredentialsDigest.compute(
+            forgedConf,
+            com.google.cloud.hive.bigquery.connector.config.CredentialsDigest.Scope.WRITE);
     createNativeTable(
         "com.google.cloud.hive.bigquery.connector.input.BigQueryInputFormat",
         "com.google.cloud.hive.bigquery.connector.output.BigQueryOutputFormat",

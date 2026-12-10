@@ -122,7 +122,14 @@ public class BigQueryInputSplitTest {
         .getCredentials()
         .addSecretKey(
             new Text(CredentialsDigest.DIGEST_KEY),
-            CredentialsDigest.compute(compileConf).getBytes(StandardCharsets.UTF_8));
+            CredentialsDigest.compute(compileConf, CredentialsDigest.Scope.CREDENTIALS)
+                .getBytes(StandardCharsets.UTF_8));
+    jobConf
+        .getCredentials()
+        .addSecretKey(
+            new Text(CredentialsDigest.READ_DIGEST_KEY),
+            CredentialsDigest.compute(compileConf, CredentialsDigest.Scope.READ)
+                .getBytes(StandardCharsets.UTF_8));
     return jobConf;
   }
 

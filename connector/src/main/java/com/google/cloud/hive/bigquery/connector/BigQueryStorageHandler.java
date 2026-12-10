@@ -187,7 +187,10 @@ public class BigQueryStorageHandler implements HiveStoragePredicateHandler, Hive
     // Hive applies the output table's job properties after its table properties, and other tables
     // in the query can only fill in missing keys, so they can't override this. See
     // CredentialsDigest.
-    jobProperties.put(CredentialsDigest.DIGEST_KEY, CredentialsDigest.compute(conf));
+    Properties tableProperties = tableDesc.getProperties();
+    jobProperties.put(
+        CredentialsDigest.DIGEST_KEY,
+        CredentialsDigest.compute(conf, tableProperties, CredentialsDigest.Scope.WRITE));
 
     // A workaround for mr mode, as MapRedTask.execute resets mapred.output.committer.class
     conf.set(HiveBigQueryConfig.THIS_IS_AN_OUTPUT_JOB, "true");
@@ -198,7 +201,6 @@ public class BigQueryStorageHandler implements HiveStoragePredicateHandler, Hive
           HiveBigQueryConfig.HADOOP_COMMITTER_CLASS_KEY, BigQueryNoJobCommitter.class.getName());
     }
     JobDetails jobDetails = new JobDetails();
-    Properties tableProperties = tableDesc.getProperties();
     jobDetails.setTableProperties(tableProperties);
     jobDetails.setTableId(
         BigQueryUtil.parseTableId(tableProperties.getProperty(HiveBigQueryConfig.TABLE_KEY)));
@@ -210,27 +212,34 @@ public class BigQueryStorageHandler implements HiveStoragePredicateHandler, Hive
   @Override
   public void configureInputJobProperties(TableDesc tableDesc, Map<String, String> jobProperties) {
     validateTableProperties(tableDesc, /* allowClearedFilter= */ true);
-    // Clear any serialized filter left in a shared MR/Tez JobConf by another table when
-    // HiveInputFormat skips pushFilters (for example, on a self-join where aliases.size() > 1).
-    // HiveInputFormat.addSplitsForGroup copies tableDesc.getProperties() unconditionally before
-    // pushFilters, whereas FetchOperator copies it fill-only after pushFilters, so legitimate
-    // WHERE filters are preserved on both paths.
     Properties tableProperties = tableDesc.getProperties();
     if (tableProperties != null) {
+      CredentialsDigest.pinReadTableProperties(tableProperties, jobProperties);
+      // Clear any serialized filter left in a shared MR/Tez JobConf by another table when
+      // HiveInputFormat skips pushFilters (for example, on a self-join where aliases.size() > 1).
+      // HiveInputFormat.addSplitsForGroup copies tableDesc.getProperties() unconditionally before
+      // pushFilters, whereas FetchOperator copies it fill-only after pushFilters, so legitimate
+      // WHERE filters are preserved on both paths.
       tableProperties.setProperty(TableScanDesc.FILTER_EXPR_CONF_STR, "");
     }
   }
 
   /**
-   * Records the proof that this storage handler was called for the table, and the digest of the
-   * credential settings, as job secrets. Hive copies them into the job's credentials, which table
-   * properties can't set, so the input format can tell them apart from table properties. See
-   * StorageHandlerCheck and CredentialsDigest.
+   * Records the proof that this storage handler was called for the table, and the digests of the
+   * credential and read settings, as job secrets. Hive copies them into the job's credentials,
+   * which table properties can't set, so the input format can tell them apart from table
+   * properties. See StorageHandlerCheck and CredentialsDigest.
    */
   @Override
   public void configureInputJobCredentials(TableDesc tableDesc, Map<String, String> secrets) {
+    Properties tableProperties = tableDesc == null ? null : tableDesc.getProperties();
     secrets.put(CredentialsDigest.SPLIT_CLAIM_KEY, "true");
-    secrets.put(CredentialsDigest.DIGEST_KEY, CredentialsDigest.compute(conf));
+    secrets.put(
+        CredentialsDigest.DIGEST_KEY,
+        CredentialsDigest.compute(conf, CredentialsDigest.Scope.CREDENTIALS));
+    secrets.put(
+        CredentialsDigest.READ_DIGEST_KEY,
+        CredentialsDigest.compute(conf, tableProperties, CredentialsDigest.Scope.READ));
   }
 
   @Override

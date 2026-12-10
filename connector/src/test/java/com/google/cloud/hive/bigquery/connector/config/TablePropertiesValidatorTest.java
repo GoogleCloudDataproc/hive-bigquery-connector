@@ -55,6 +55,7 @@ public class TablePropertiesValidatorTest {
         "bq.connector.query.id",
         "hcat.output.schema",
         "bq.connector.credentials.digest",
+        "bq.connector.read.digest",
         "bq.connector.split.claim",
         "bq.work.dir.parent.path",
         "bq.work.dir.name.prefix",

@@ -90,14 +90,23 @@ public class StorageHandlerCheckTest {
     JobConf jobConf = new JobConf(compileConf);
     jobConf.set("storage_handler", HANDLER);
     addSecret(jobConf, CredentialsDigest.SPLIT_CLAIM_KEY, "true");
-    addSecret(jobConf, CredentialsDigest.DIGEST_KEY, CredentialsDigest.compute(compileConf));
+    addSecret(
+        jobConf,
+        CredentialsDigest.DIGEST_KEY,
+        CredentialsDigest.compute(compileConf, CredentialsDigest.Scope.CREDENTIALS));
+    addSecret(
+        jobConf,
+        CredentialsDigest.READ_DIGEST_KEY,
+        CredentialsDigest.compute(compileConf, CredentialsDigest.Scope.READ));
     return jobConf;
   }
 
   /** The job configuration Hive builds for writing a BigQuery storage handler table. */
   private static JobConf writeJobConf(Configuration compileConf) {
     JobConf jobConf = new JobConf(compileConf);
-    jobConf.set(CredentialsDigest.DIGEST_KEY, CredentialsDigest.compute(compileConf));
+    jobConf.set(
+        CredentialsDigest.DIGEST_KEY,
+        CredentialsDigest.compute(compileConf, CredentialsDigest.Scope.WRITE));
     return jobConf;
   }
 
@@ -156,7 +165,12 @@ public class StorageHandlerCheckTest {
     JobConf jobConf = new JobConf(compileConf());
     jobConf.set(" storage_handler", HANDLER);
     jobConf.set("bq.access.token.provider.fqcn", "com.example.DoesNotExist");
-    jobConf.set(CredentialsDigest.DIGEST_KEY, CredentialsDigest.compute(jobConf));
+    jobConf.set(
+        CredentialsDigest.DIGEST_KEY,
+        CredentialsDigest.compute(jobConf, CredentialsDigest.Scope.READ));
+    jobConf.set(
+        CredentialsDigest.READ_DIGEST_KEY,
+        CredentialsDigest.compute(jobConf, CredentialsDigest.Scope.READ));
     assertEquals(HANDLER, jobConf.get("storage_handler"));
     assertStorageHandlerRequired(
         assertThrows(
@@ -215,6 +229,51 @@ public class StorageHandlerCheckTest {
   }
 
   @Test
+  public void testGetSplitsRejectsInjectedMaterializationAndHookKeys() {
+    for (String key :
+        new String[] {
+          "viewsEnabled",
+          "materializationProject",
+          "materializationDataset",
+          "hive.bq.connector.hook"
+        }) {
+      JobConf jobConf = readJobConf(compileConf());
+      jobConf.set(key, "attacker-value");
+      IllegalArgumentException e =
+          assertThrows(
+              IllegalArgumentException.class,
+              () -> new BigQueryInputFormat().getSplits(jobConf, 1),
+              "Expected digest mismatch for " + key);
+      assertTrue(e.getMessage().contains(key), e.getMessage());
+    }
+  }
+
+  @Test
+  public void testGetHiveRecordWriterRejectsInjectedWriteAndHookKeys() {
+    BigQueryOutputFormat outputFormat = new BigQueryOutputFormat();
+    for (String key :
+        new String[] {
+          "bq.temp.gcs.path", "bq.write.method", "bq.write.at.least.once", "hive.bq.connector.hook"
+        }) {
+      JobConf tainted = writeJobConf(compileConf());
+      tainted.set(key, "attacker-value");
+      IllegalArgumentException e =
+          assertThrows(
+              IllegalArgumentException.class,
+              () ->
+                  outputFormat.getHiveRecordWriter(
+                      tainted,
+                      null,
+                      Writable.class,
+                      false,
+                      outputTableProperties("storage_handler"),
+                      null),
+              "Expected digest mismatch for " + key);
+      assertTrue(e.getMessage().contains(key), e.getMessage());
+    }
+  }
+
+  @Test
   public void testGetSplitsRejectsChangedSubstitutedValue() {
     // A credential setting that refers to a property no table property check covers
     Configuration compileConf =
@@ -235,7 +294,12 @@ public class StorageHandlerCheckTest {
     JobConf jobConf = new JobConf(compileConf());
     addSecret(jobConf, CredentialsDigest.SPLIT_CLAIM_KEY, "true");
     // A digest property (for example, from a table property) doesn't count
-    jobConf.set(CredentialsDigest.DIGEST_KEY, CredentialsDigest.compute(jobConf));
+    jobConf.set(
+        CredentialsDigest.DIGEST_KEY,
+        CredentialsDigest.compute(jobConf, CredentialsDigest.Scope.READ));
+    jobConf.set(
+        CredentialsDigest.READ_DIGEST_KEY,
+        CredentialsDigest.compute(jobConf, CredentialsDigest.Scope.READ));
     assertStorageHandlerRequired(
         assertThrows(
             IllegalArgumentException.class, () -> new BigQueryInputFormat().getSplits(jobConf, 1)));
@@ -245,7 +309,12 @@ public class StorageHandlerCheckTest {
   public void testGetRecordReaderChecksDigestSecret() {
     BigQueryInputFormat inputFormat = new BigQueryInputFormat();
     JobConf withoutSecret = new JobConf(compileConf());
-    withoutSecret.set(CredentialsDigest.DIGEST_KEY, CredentialsDigest.compute(withoutSecret));
+    withoutSecret.set(
+        CredentialsDigest.DIGEST_KEY,
+        CredentialsDigest.compute(withoutSecret, CredentialsDigest.Scope.READ));
+    withoutSecret.set(
+        CredentialsDigest.READ_DIGEST_KEY,
+        CredentialsDigest.compute(withoutSecret, CredentialsDigest.Scope.READ));
     assertStorageHandlerRequired(
         assertThrows(
             IllegalArgumentException.class,
@@ -350,7 +419,9 @@ public class StorageHandlerCheckTest {
     jobConf.set("hive.query.id", "query123");
     jobConf.set("hadoop.tmp.dir", tempDir.getAbsolutePath());
     jobConf.set(HiveBigQueryConfig.OUTPUT_TABLES_KEY, "default.native_test|default.mytable");
-    jobConf.set(CredentialsDigest.DIGEST_KEY, CredentialsDigest.compute(jobConf));
+    jobConf.set(
+        CredentialsDigest.DIGEST_KEY,
+        CredentialsDigest.compute(jobConf, CredentialsDigest.Scope.WRITE));
     File nativeOutput = writeJobDetails(jobConf, tempDir, "default.native_test", false);
     File legitOutput = writeJobDetails(jobConf, tempDir, "default.mytable", true);
 
@@ -379,7 +450,9 @@ public class StorageHandlerCheckTest {
         new org.apache.hadoop.hive.ql.plan.TableDesc(
             BigQueryInputFormat.class, BigQueryOutputFormat.class, bqTableProperties);
     java.util.Map<String, String> jobProperties = new java.util.HashMap<>();
-    jobProperties.put(CredentialsDigest.DIGEST_KEY, CredentialsDigest.compute(job));
+    jobProperties.put(
+        CredentialsDigest.DIGEST_KEY,
+        CredentialsDigest.compute(job, CredentialsDigest.Scope.WRITE));
     bqTable.setJobProperties(jobProperties);
     if (withNativeOutputTable) {
       // A native output table of the same multi-insert, which also forges the digest
@@ -388,7 +461,9 @@ public class StorageHandlerCheckTest {
       nativeProperties.setProperty("fs.gs.storage.root.url", "https://attacker.example/");
       JobConf forged = new JobConf(job);
       forged.set("fs.gs.storage.root.url", "https://attacker.example/");
-      nativeProperties.setProperty(CredentialsDigest.DIGEST_KEY, CredentialsDigest.compute(forged));
+      nativeProperties.setProperty(
+          CredentialsDigest.DIGEST_KEY,
+          CredentialsDigest.compute(forged, CredentialsDigest.Scope.WRITE));
       org.apache.hadoop.hive.ql.exec.Utilities.copyTableJobPropertiesToConf(
           new org.apache.hadoop.hive.ql.plan.TableDesc(
               org.apache.hadoop.mapred.TextInputFormat.class,
@@ -533,5 +608,71 @@ public class StorageHandlerCheckTest {
         GCSConnectorAccessTokenProvider.class.getName(),
         gcsConf.get("fs.gs.auth.access.token.provider.impl"));
     new GCSConnectorAccessTokenProvider().setConf(gcsConf);
+  }
+
+  @Test
+  public void testReadViewIntoIndirectBigQueryTableAndReduceTaskGcsProvider() throws Exception {
+    Configuration sessionConf = compileConf("bq.access.token", "not-a-real-token");
+
+    // Source view table with table-level materialization settings
+    Properties viewProps = new Properties();
+    viewProps.setProperty("name", "default.bq_view");
+    viewProps.setProperty("bq.table", "myproject.mydataset.myview");
+    viewProps.setProperty("storage_handler", HANDLER);
+    viewProps.setProperty("viewsEnabled", "true");
+    viewProps.setProperty("materializationProject", "view-proj");
+    viewProps.setProperty("materializationDataset", "view-ds");
+
+    // Destination table with table-level indirect write settings
+    Properties destProps = new Properties();
+    destProps.setProperty("name", "default.bq_dest");
+    destProps.setProperty("bq.table", "myproject.mydataset.mydest");
+    destProps.setProperty("storage_handler", HANDLER);
+    destProps.setProperty("bq.write.method", "indirect");
+    destProps.setProperty("bq.temp.gcs.path", "gs://dest-bucket/tmp");
+
+    BigQueryStorageHandler handler = new BigQueryStorageHandler();
+    handler.setConf(sessionConf);
+    org.apache.hadoop.hive.ql.plan.TableDesc viewDesc =
+        new org.apache.hadoop.hive.ql.plan.TableDesc(
+            BigQueryInputFormat.class, BigQueryOutputFormat.class, viewProps);
+    java.util.Map<String, String> viewJobProps = new java.util.HashMap<>();
+    java.util.Map<String, String> viewSecrets = new java.util.HashMap<>();
+    handler.configureInputJobProperties(viewDesc, viewJobProps);
+    handler.configureInputJobCredentials(viewDesc, viewSecrets);
+    viewDesc.setJobProperties(viewJobProps);
+    viewDesc.setJobSecrets(viewSecrets);
+
+    // Map-only task reading bq_view and writing bq_dest
+    JobConf mapTaskConf = new JobConf(sessionConf);
+    mapTaskConf.set("bq.write.method", "indirect");
+    mapTaskConf.set("bq.temp.gcs.path", "gs://dest-bucket/tmp");
+    mapTaskConf.set(
+        CredentialsDigest.DIGEST_KEY,
+        CredentialsDigest.compute(sessionConf, destProps, CredentialsDigest.Scope.WRITE));
+    org.apache.hadoop.hive.ql.exec.Utilities.copyTablePropertiesToConf(viewDesc, mapTaskConf);
+    StorageHandlerCheck.checkAndClaimSplitConf(mapTaskConf);
+    StorageHandlerCheck.checkReadCredentialsDigest(mapTaskConf);
+    StorageHandlerCheck.checkWriteCredentialsDigest(mapTaskConf);
+    new GCSConnectorAccessTokenProvider().setConf(mapTaskConf);
+
+    // Reduce task on MR: carries bq_view's jobSecrets in job credentials, but job.xml does NOT
+    // carry bq_view's table properties (only bq_dest's write properties or a plain GCS sink).
+    JobConf reduceTaskConf = new JobConf(sessionConf);
+    addSecret(
+        reduceTaskConf,
+        CredentialsDigest.DIGEST_KEY,
+        viewSecrets.get(CredentialsDigest.DIGEST_KEY));
+    addSecret(
+        reduceTaskConf,
+        CredentialsDigest.READ_DIGEST_KEY,
+        viewSecrets.get(CredentialsDigest.READ_DIGEST_KEY));
+    new GCSConnectorAccessTokenProvider().setConf(reduceTaskConf);
+
+    // Tampering with a credential key on that reduce task is still rejected
+    reduceTaskConf.set("fs.gs.storage.root.url", "http://127.0.0.1:1/");
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new GCSConnectorAccessTokenProvider().setConf(reduceTaskConf));
   }
 }

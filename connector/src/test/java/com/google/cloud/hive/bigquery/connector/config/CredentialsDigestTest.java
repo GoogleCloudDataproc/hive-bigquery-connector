@@ -21,7 +21,14 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.google.cloud.hive.bigquery.connector.config.CredentialsDigest.Scope;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Properties;
 import org.apache.hadoop.conf.Configuration;
+import org.apache.hadoop.hive.ql.exec.Utilities;
+import org.apache.hadoop.hive.ql.plan.TableDesc;
+import org.apache.hadoop.mapred.JobConf;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -72,18 +79,52 @@ public class CredentialsDigestTest {
         "fs.gs.requester.pays.project.id",
         "fs.gs.storage.http.headers.x",
         "google.cloud.anything",
+        "hive.bq.connector.test.hook",
         "BQ.Access.Token"
       })
-  public void testCoveredKeys(String key) {
-    assertTrue(CredentialsDigest.isCovered(key));
+  public void testSharedCoveredKeys(String key) {
+    assertTrue(CredentialsDigest.isCovered(key, Scope.CREDENTIALS));
+    assertTrue(CredentialsDigest.isCovered(key, Scope.READ));
+    assertTrue(CredentialsDigest.isCovered(key, Scope.WRITE));
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "viewsEnabled",
+        "viewsenabled",
+        " viewsEnabled ",
+        "materializationProject",
+        "viewMaterializationProject",
+        "materializationDataset",
+        "viewMaterializationDataset",
+        "materializationExpirationTimeInMinutes"
+      })
+  public void testReadOnlyCoveredKeys(String key) {
+    assertTrue(CredentialsDigest.isCovered(key, Scope.READ));
+    assertFalse(CredentialsDigest.isCovered(key, Scope.CREDENTIALS));
+    assertFalse(CredentialsDigest.isCovered(key, Scope.WRITE));
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "bq.temp.gcs.path",
+        "BQ.TEMP.GCS.PATH",
+        " bq.temp.gcs.path ",
+        "bq.write.method",
+        "bq.write.at.least.once"
+      })
+  public void testWriteOnlyCoveredKeys(String key) {
+    assertTrue(CredentialsDigest.isCovered(key, Scope.WRITE));
+    assertFalse(CredentialsDigest.isCovered(key, Scope.CREDENTIALS));
+    assertFalse(CredentialsDigest.isCovered(key, Scope.READ));
   }
 
   @ParameterizedTest
   @ValueSource(
       strings = {
         "bq.table",
-        "bq.temp.gcs.path",
-        "viewsEnabled",
         "fs.defaultFS",
         // Checked separately by StorageHandlerCheck (Hive sets the binary one after compile time)
         "mapreduce.job.credentials.json",
@@ -101,12 +142,14 @@ public class CredentialsDigestTest {
         "fs.gs.auth.access.token.provider.impl"
       })
   public void testNotCoveredKeys(String key) {
-    assertFalse(CredentialsDigest.isCovered(key));
+    assertFalse(CredentialsDigest.isCovered(key, Scope.CREDENTIALS));
+    assertFalse(CredentialsDigest.isCovered(key, Scope.READ));
+    assertFalse(CredentialsDigest.isCovered(key, Scope.WRITE));
   }
 
   @Test
   public void testCompute() {
-    String digest = CredentialsDigest.compute(conf("bq.access.token", "secret"));
+    String digest = CredentialsDigest.compute(conf("bq.access.token", "secret"), Scope.CREDENTIALS);
     assertTrue(digest.matches("[0-9a-f]{64}"), digest);
     // Not covered keys don't matter
     assertEquals(
@@ -118,38 +161,150 @@ public class CredentialsDigestTest {
                 "bq.table",
                 "p.d.t",
                 "fs.gs.auth.type",
-                "ACCESS_TOKEN_PROVIDER")));
+                "ACCESS_TOKEN_PROVIDER"),
+            Scope.CREDENTIALS));
     // Values do
-    assertNotEquals(digest, CredentialsDigest.compute(conf("bq.access.token", "other")));
+    assertNotEquals(
+        digest, CredentialsDigest.compute(conf("bq.access.token", "other"), Scope.CREDENTIALS));
     // Key/value boundaries do
     assertNotEquals(
-        CredentialsDigest.compute(conf("bq.access.tokenx", "y")),
-        CredentialsDigest.compute(conf("bq.access.token", "xy")));
+        CredentialsDigest.compute(conf("bq.access.tokenx", "y"), Scope.CREDENTIALS),
+        CredentialsDigest.compute(conf("bq.access.token", "xy"), Scope.CREDENTIALS));
     assertEquals(
         "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-        CredentialsDigest.compute(conf()));
+        CredentialsDigest.compute(conf(), Scope.CREDENTIALS));
   }
 
   @Test
   public void testComputeUsesEffectiveValues() {
     Configuration conf =
         conf("bq.credentials.file", "${cred.dir}/key.json", "cred.dir", "/etc/cluster");
-    String digest = CredentialsDigest.compute(conf);
+    String digest = CredentialsDigest.compute(conf, Scope.READ);
     assertEquals(
-        digest, CredentialsDigest.compute(conf("bq.credentials.file", "/etc/cluster/key.json")));
+        digest,
+        CredentialsDigest.compute(
+            conf("bq.credentials.file", "/etc/cluster/key.json"), Scope.READ));
     conf.set("cred.dir", "/tmp/attacker");
-    assertNotEquals(digest, CredentialsDigest.compute(conf));
+    assertNotEquals(digest, CredentialsDigest.compute(conf, Scope.READ));
+  }
+
+  @Test
+  public void testTablePropertiesOverlayReadOverridesAndIgnoresDeniedAndArbitraryKeys()
+      throws Exception {
+    Configuration sessionConf =
+        conf(
+            "bq.credentials.file",
+            "${cred.dir}/key.json",
+            "cred.dir",
+            "/etc/cluster",
+            "viewsEnabled",
+            "false",
+            "materializationProject",
+            "session-proj");
+    Properties tableProps = new Properties();
+    tableProps.setProperty("viewsEnabled", "true");
+    tableProps.setProperty("materializationProject", "table-proj");
+    tableProps.setProperty("materializationDataset", "table-ds");
+    tableProps.setProperty("bq.write.method", "indirect"); // write-only, ignored for READ
+    tableProps.setProperty("bq.access.token", "attacker"); // denied, ignored
+    tableProps.setProperty("cred.dir", "/tmp/attacker"); // non-covered, must not change ${cred.dir}
+
+    String readDigest = CredentialsDigest.compute(sessionConf, tableProps, Scope.READ);
+    // Expected: session cred.dir stays /etc/cluster, view props overridden by tableProps
+    Configuration expectedConf =
+        conf(
+            "bq.credentials.file",
+            "/etc/cluster/key.json",
+            "viewsEnabled",
+            "true",
+            "materializationProject",
+            "table-proj",
+            "materializationDataset",
+            "table-ds");
+    assertEquals(CredentialsDigest.compute(expectedConf, Scope.READ), readDigest);
+    // Session conf wasn't mutated
+    assertEquals("false", sessionConf.get("viewsEnabled"));
+    assertEquals("/etc/cluster", sessionConf.get("cred.dir"));
+
+    // Verify pinReadTableProperties makes both Hive copy paths produce the exact same read digest
+    Properties cleanTableProps = new Properties();
+    cleanTableProps.setProperty("viewsEnabled", "true");
+    cleanTableProps.setProperty("materializationProject", "table-proj");
+    cleanTableProps.setProperty("materializationDataset", "table-ds");
+    cleanTableProps.setProperty("comment", "ignored");
+    Map<String, String> jobProperties = new HashMap<>();
+    CredentialsDigest.pinReadTableProperties(cleanTableProps, jobProperties);
+    assertEquals("true", jobProperties.get("viewsEnabled"));
+    assertEquals("table-proj", jobProperties.get("materializationProject"));
+    assertEquals("table-ds", jobProperties.get("materializationDataset"));
+    assertFalse(jobProperties.containsKey("comment"));
+
+    TableDesc tableDesc = new TableDesc();
+    tableDesc.setProperties(cleanTableProps);
+    tableDesc.setJobProperties(jobProperties);
+
+    JobConf mrSplitsConf = new JobConf(sessionConf);
+    Utilities.copyTablePropertiesToConf(tableDesc, mrSplitsConf);
+    CredentialsDigest.verify(mrSplitsConf, readDigest, Scope.READ);
+
+    JobConf fetchConf = new JobConf(sessionConf);
+    Utilities.copyTableJobPropertiesToConf(tableDesc, fetchConf);
+    CredentialsDigest.verify(fetchConf, readDigest, Scope.READ);
+  }
+
+  @Test
+  public void testTablePropertiesOverlayWriteIsFillOnlyAndSessionWins() throws Exception {
+    Configuration sessionConf =
+        conf(
+            "bq.credentials.file",
+            "${cred.dir}/key.json",
+            "cred.dir",
+            "/etc/cluster",
+            "bq.temp.gcs.path",
+            "gs://session-bucket/tmp");
+    Properties tableProps = new Properties();
+    tableProps.setProperty("bq.temp.gcs.path", "gs://table-bucket/tmp"); // session wins
+    tableProps.setProperty("bq.write.method", "indirect"); // fills missing key
+    tableProps.setProperty("bq.write.at.least.once", "true"); // fills missing key
+    tableProps.setProperty("viewsEnabled", "true"); // read-only, ignored for WRITE
+    tableProps.setProperty("bq.access.token", "attacker"); // denied, ignored
+    tableProps.setProperty("cred.dir", "/tmp/attacker"); // non-covered, must not change ${cred.dir}
+
+    String writeDigest = CredentialsDigest.compute(sessionConf, tableProps, Scope.WRITE);
+    Configuration expectedConf =
+        conf(
+            "bq.credentials.file",
+            "/etc/cluster/key.json",
+            "bq.temp.gcs.path",
+            "gs://session-bucket/tmp",
+            "bq.write.method",
+            "indirect",
+            "bq.write.at.least.once",
+            "true");
+    assertEquals(CredentialsDigest.compute(expectedConf, Scope.WRITE), writeDigest);
+
+    // Matches Utilities.copyTableJobPropertiesToConf on clean table properties
+    Properties cleanTableProps = new Properties();
+    cleanTableProps.setProperty("bq.temp.gcs.path", "gs://table-bucket/tmp");
+    cleanTableProps.setProperty("bq.write.method", "indirect");
+    cleanTableProps.setProperty("bq.write.at.least.once", "true");
+    TableDesc tableDesc = new TableDesc();
+    tableDesc.setProperties(cleanTableProps);
+    JobConf writeConf = new JobConf(sessionConf);
+    Utilities.copyTableJobPropertiesToConf(tableDesc, writeConf);
+    CredentialsDigest.verify(writeConf, writeDigest, Scope.WRITE);
   }
 
   @Test
   public void testVerify() {
     Configuration conf = conf("bq.access.token", "secret", "fs.gs.impl", "x");
-    CredentialsDigest.verify(conf, CredentialsDigest.compute(conf));
-    String expected = CredentialsDigest.compute(conf);
+    CredentialsDigest.verify(conf, CredentialsDigest.compute(conf, Scope.READ), Scope.READ);
+    String expected = CredentialsDigest.compute(conf, Scope.READ);
     conf.set("fs.gs.storage.root.url", "http://127.0.0.1:1/");
     IllegalArgumentException e =
         assertThrows(
-            IllegalArgumentException.class, () -> CredentialsDigest.verify(conf, expected));
+            IllegalArgumentException.class,
+            () -> CredentialsDigest.verify(conf, expected, Scope.READ));
     assertEquals(
         "The job configuration's credential settings differ from those when the query was"
             + " compiled. Another table in the query may set them as table properties, or the"
@@ -158,12 +313,14 @@ public class CredentialsDigestTest {
             + " configuration: [bq.access.token, fs.gs.impl, fs.gs.storage.root.url]",
         e.getMessage());
     assertFalse(e.getMessage().contains("secret"));
-    assertThrows(IllegalArgumentException.class, () -> CredentialsDigest.verify(conf, null));
+    assertThrows(
+        IllegalArgumentException.class, () -> CredentialsDigest.verify(conf, null, Scope.READ));
   }
 
   @Test
   public void testDigestKeysAreDeniedAsTableProperties() {
     assertTrue(TablePropertiesValidator.isDenied(CredentialsDigest.DIGEST_KEY));
+    assertTrue(TablePropertiesValidator.isDenied(CredentialsDigest.READ_DIGEST_KEY));
     assertTrue(TablePropertiesValidator.isDenied(CredentialsDigest.SPLIT_CLAIM_KEY));
   }
 }
