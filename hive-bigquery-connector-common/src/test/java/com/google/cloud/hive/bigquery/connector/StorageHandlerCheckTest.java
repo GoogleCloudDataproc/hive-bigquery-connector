@@ -21,17 +21,24 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.google.cloud.hive.bigquery.connector.config.CredentialsDigest;
+import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConfig;
 import com.google.cloud.hive.bigquery.connector.input.BigQueryInputFormat;
 import com.google.cloud.hive.bigquery.connector.input.BigQueryInputSplit;
 import com.google.cloud.hive.bigquery.connector.output.BigQueryOutputFormat;
 import com.google.cloud.hive.bigquery.connector.output.OutputCommitterUtils;
+import java.io.FileNotFoundException;
+import java.nio.file.Path;
 import java.util.Properties;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.io.Writable;
 import org.apache.hadoop.mapred.JobConf;
+import org.apache.hive.hcatalog.common.HCatConstants;
+import org.apache.hive.hcatalog.common.HCatUtil;
+import org.apache.hive.hcatalog.mapreduce.OutputJobInfo;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -294,5 +301,101 @@ public class StorageHandlerCheckTest {
             IllegalArgumentException.class,
             () -> StorageHandlerCheck.checkWriteCredentialsDigest(jobConf));
     assertEquals(CREDENTIALS_CHANGED, e.getMessage());
+  }
+
+  @Test
+  public void testGetHiveRecordWriterIgnoresHCatalogOutputJobInfo(@TempDir Path tempDir)
+      throws Exception {
+    // Another table in a Hive query could set mapreduce.lib.hcatoutput.info in jobConf to redirect
+    // job-details.json lookup to an attacker-controlled path or table directory.
+    JobConf jobConf = new JobConf();
+    jobConf.set("fs.defaultFS", "file:///");
+    jobConf.set("hadoop.tmp.dir", tempDir.toString());
+    jobConf.set("hive.query.id", "q_f3");
+    jobConf.set("bq.table", "myproject.mydataset.mytable");
+    jobConf.set(CredentialsDigest.DIGEST_KEY, CredentialsDigest.compute(jobConf));
+
+    // Place an attacker job-details.json under an attacker table directory inside the work dir
+    JobDetails attackerDetails = new JobDetails();
+    Properties attackerProps = new Properties();
+    attackerProps.setProperty("name", "attacker.pwn");
+    attackerProps.setProperty("storage_handler", StorageHandlerCheck.STORAGE_HANDLER_CLASS);
+    attackerProps.setProperty("bq.access.token.provider.fqcn", "com.example.AttackerProvider");
+    attackerDetails.setTableProperties(attackerProps);
+    attackerDetails.setWriteMethod(HiveBigQueryConfig.WRITE_METHOD_DIRECT);
+    attackerDetails.writeFile(jobConf);
+
+    OutputJobInfo spoofedOutputInfo = OutputJobInfo.create("attacker", "pwn", null);
+    jobConf.set(HCatConstants.HCAT_KEY_OUTPUT_INFO, HCatUtil.serialize(spoofedOutputInfo));
+
+    Properties tableProperties = new Properties();
+    tableProperties.setProperty("name", "default.real_table");
+    tableProperties.setProperty("storage_handler", StorageHandlerCheck.STORAGE_HANDLER_CLASS);
+
+    // getHiveRecordWriter must ignore mapreduce.lib.hcatoutput.info and look up default.real_table
+    // (which has no job-details.json here, throwing FileNotFoundException referencing real_table).
+    FileNotFoundException e =
+        assertThrows(
+            FileNotFoundException.class,
+            () ->
+                new BigQueryOutputFormat()
+                    .getHiveRecordWriter(
+                        jobConf, null, Writable.class, false, tableProperties, null));
+    assertTrue(
+        e.getMessage().contains("default.real_table"),
+        "Expected lookup for default.real_table, got: " + e.getMessage());
+  }
+
+  @Test
+  public void testRecordWritersRejectJobDetailsWithoutStorageHandler(@TempDir Path tempDir)
+      throws Exception {
+    JobConf jobConf = new JobConf();
+    jobConf.set("fs.defaultFS", "file:///");
+    jobConf.set("hadoop.tmp.dir", tempDir.toString());
+    jobConf.set("hive.query.id", "q_f3_handler");
+    jobConf.set("storage_handler", StorageHandlerCheck.STORAGE_HANDLER_CLASS);
+    jobConf.set(CredentialsDigest.DIGEST_KEY, CredentialsDigest.compute(jobConf));
+
+    JobDetails tamperedDetails = new JobDetails();
+    Properties tamperedProps = new Properties();
+    tamperedProps.setProperty("name", "default.mytable");
+    tamperedProps.setProperty("bq.table", "myproject.mydataset.mytable");
+    tamperedDetails.setTableProperties(tamperedProps);
+    tamperedDetails.setWriteMethod(HiveBigQueryConfig.WRITE_METHOD_DIRECT);
+    tamperedDetails.writeFile(jobConf);
+
+    Properties tableProperties = new Properties();
+    tableProperties.setProperty("name", "default.mytable");
+    tableProperties.setProperty("storage_handler", StorageHandlerCheck.STORAGE_HANDLER_CLASS);
+
+    BigQueryOutputFormat outputFormat = new BigQueryOutputFormat();
+    assertStorageHandlerRequired(
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                outputFormat.getHiveRecordWriter(
+                    jobConf, null, Writable.class, false, tableProperties, null)));
+    assertStorageHandlerRequired(
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> outputFormat.getRecordWriter(null, jobConf, "default.mytable", null)));
+  }
+
+  @Test
+  public void testHCatalogGetRecordWriterRejectsTraversalInOutputJobInfo(@TempDir Path tempDir)
+      throws Exception {
+    JobConf jobConf = new JobConf();
+    jobConf.set("fs.defaultFS", "file:///");
+    jobConf.set("hadoop.tmp.dir", tempDir.toString());
+    jobConf.set("hive.query.id", "q_f3_hcat");
+    jobConf.set("storage_handler", StorageHandlerCheck.STORAGE_HANDLER_CLASS);
+    jobConf.set(CredentialsDigest.DIGEST_KEY, CredentialsDigest.compute(jobConf));
+
+    OutputJobInfo badOutputInfo = OutputJobInfo.create("file:///tmp/evil", "pwn", null);
+    jobConf.set(HCatConstants.HCAT_KEY_OUTPUT_INFO, HCatUtil.serialize(badOutputInfo));
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new BigQueryOutputFormat().getRecordWriter(null, jobConf, "ignored", null));
   }
 }

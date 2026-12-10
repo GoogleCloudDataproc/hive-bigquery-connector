@@ -18,11 +18,14 @@ package com.google.cloud.hive.bigquery.connector.output;
 import com.google.cloud.hive.bigquery.connector.JobDetails;
 import com.google.cloud.hive.bigquery.connector.StorageHandlerCheck;
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConfig;
+import com.google.cloud.hive.bigquery.connector.config.TablePropertiesValidator;
 import com.google.cloud.hive.bigquery.connector.output.direct.DirectRecordWriter;
 import com.google.cloud.hive.bigquery.connector.output.indirect.IndirectAvroRecordWriter;
+import com.google.cloud.hive.bigquery.connector.utils.JobUtils;
 import com.google.cloud.hive.bigquery.connector.utils.hcatalog.HCatalogUtils;
 import java.io.IOException;
 import java.util.Properties;
+import java.util.SortedSet;
 import org.apache.hadoop.fs.FileSystem;
 import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.hive.ql.exec.FileSinkOperator.RecordWriter;
@@ -55,20 +58,33 @@ public class BigQueryOutputFormat
     // deserializes, the job configuration.
     StorageHandlerCheck.check(jobConf);
     StorageHandlerCheck.checkWriteCredentialsDigest(jobConf);
+    if (HCatalogUtils.isHCatalogOutputJob(jobConf)) {
+      OutputJobInfo outputJobInfo = HCatalogUtils.getHCatalogOutputJobInfo(jobConf);
+      String dbName = outputJobInfo.getDatabaseName();
+      String tableName = outputJobInfo.getTableName();
+      JobUtils.validatePathSegment(dbName, "HCatalog database name");
+      JobUtils.validatePathSegment(tableName, "HCatalog table name");
+      hmsDbTableName = String.format("%s.%s", dbName, tableName);
+    }
     return createRecordWriter(jobConf, hmsDbTableName);
   }
 
   private org.apache.hadoop.mapred.RecordWriter<NullWritable, Writable> createRecordWriter(
       JobConf jobConf, String hmsDbTableName) throws IOException {
-    if (HCatalogUtils.isHCatalogOutputJob(jobConf)) {
-      OutputJobInfo outputJobInfo = HCatalogUtils.getHCatalogOutputJobInfo(jobConf);
-      hmsDbTableName =
-          String.format("%s.%s", outputJobInfo.getDatabaseName(), outputJobInfo.getTableName());
-    }
     if (hmsDbTableName == null) {
       throw new RuntimeException("properties do not have a hive table name");
     }
     JobDetails jobDetails = JobDetails.readJobDetailsFile(jobConf, hmsDbTableName);
+    if (jobDetails == null) {
+      throw new IllegalArgumentException("Job details file is empty or invalid");
+    }
+    StorageHandlerCheck.check(jobDetails.getTableProperties());
+    SortedSet<String> deniedKeys =
+        TablePropertiesValidator.findDeniedKeys(jobDetails.getTableProperties());
+    if (!deniedKeys.isEmpty()) {
+      throw new IllegalArgumentException(
+          TablePropertiesValidator.readWriteErrorMessage(hmsDbTableName, deniedKeys));
+    }
     if (jobDetails.getWriteMethod().equals(HiveBigQueryConfig.WRITE_METHOD_INDIRECT)) {
       return new IndirectAvroRecordWriter(jobConf, jobDetails);
     } else {

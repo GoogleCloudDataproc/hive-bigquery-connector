@@ -17,15 +17,19 @@ package com.google.cloud.hive.bigquery.connector.utils;
 
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.google.cloud.bigquery.TableId;
 import com.google.cloud.hive.bigquery.connector.JobDetails;
+import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConfig;
 import com.google.cloud.hive.bigquery.connector.output.WriterRegistry;
 import com.google.common.truth.Truth;
 import java.util.Properties;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.Path;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 public class JobUtilsTest {
 
@@ -80,5 +84,76 @@ public class JobUtilsTest {
     String pattern =
         "^/hadoop-tmp/hive-bq-custom-query-id-.*/default.mytable/myproject_mydataset_mytable_abcd1234_w\\d+\\.jpeg";
     assertThat(path.toString()).matches(pattern);
+  }
+
+  @Test
+  public void testGetQueryTempOutputPathIndirectWithBucketRootAndSubdir() {
+    Configuration conf = new Configuration(false);
+    conf.set("hive.query.id", "q1");
+    conf.set(HiveBigQueryConfig.WRITE_METHOD_KEY, HiveBigQueryConfig.WRITE_METHOD_INDIRECT);
+    Properties tableProperties = new Properties();
+
+    conf.set(HiveBigQueryConfig.TEMP_GCS_PATH_KEY, "gs://my-bucket");
+    assertEquals(
+        "gs://my-bucket/hive-bq-hive-query-id-q1/default.mytable",
+        JobUtils.getQueryTempOutputPath(conf, tableProperties, "default.mytable").toString());
+
+    conf.set(HiveBigQueryConfig.TEMP_GCS_PATH_KEY, "gs://my-bucket/");
+    assertEquals(
+        "gs://my-bucket/hive-bq-hive-query-id-q1/default.mytable",
+        JobUtils.getQueryTempOutputPath(conf, tableProperties, "default.mytable").toString());
+
+    conf.set(HiveBigQueryConfig.TEMP_GCS_PATH_KEY, "gs://my-bucket/temp/dir/");
+    assertEquals(
+        "gs://my-bucket/temp/dir/hive-bq-hive-query-id-q1/default.mytable",
+        JobUtils.getQueryTempOutputPath(conf, tableProperties, "default.mytable").toString());
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "",
+        ".",
+        "..",
+        "../evil",
+        "default.t/../../evil",
+        "default.t\\evil",
+        "file:///tmp/evil",
+        "gs://attacker-bucket/dir",
+        "default:evil",
+        "default..evil",
+        "default.t?x=1",
+        "default.t#frag"
+      })
+  public void testJobPathMethodsRejectUnsafeTableNames(String badTableName) {
+    Configuration conf = new Configuration(false);
+    conf.set("hadoop.tmp.dir", "/tmp");
+    conf.set("hive.query.id", "q1");
+
+    assertThrows(
+        IllegalArgumentException.class, () -> JobUtils.getJobDetailsFilePath(conf, badTableName));
+
+    Properties directProps = new Properties();
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> JobUtils.getQueryTempOutputPath(conf, directProps, badTableName));
+
+    Configuration indirectConf = new Configuration(false);
+    indirectConf.set("hive.query.id", "q1");
+    indirectConf.set(HiveBigQueryConfig.WRITE_METHOD_KEY, HiveBigQueryConfig.WRITE_METHOD_INDIRECT);
+    indirectConf.set(HiveBigQueryConfig.TEMP_GCS_PATH_KEY, "gs://my-bucket/temp");
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> JobUtils.getQueryTempOutputPath(indirectConf, new Properties(), badTableName));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"../escape-", "a/b-", "a\\b-", "file:///tmp/", "prefix:bad-"})
+  public void testGetQueryWorkDirRejectsUnsafeWorkDirPrefix(String badPrefix) {
+    Configuration conf = new Configuration(false);
+    conf.set("hadoop.tmp.dir", "/tmp");
+    conf.set("hive.query.id", "q1");
+    conf.set(HiveBigQueryConfig.WORK_DIR_NAME_PREFIX_KEY, badPrefix);
+    assertThrows(IllegalArgumentException.class, () -> JobUtils.getQueryWorkDir(conf));
   }
 }
