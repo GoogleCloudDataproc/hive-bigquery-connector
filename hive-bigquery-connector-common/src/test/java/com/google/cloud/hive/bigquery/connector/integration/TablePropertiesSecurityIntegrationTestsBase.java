@@ -783,11 +783,11 @@ public abstract class TablePropertiesSecurityIntegrationTestsBase extends Integr
   }
 
   /**
-   * Serialized Kryo filter and query plan keys must be rejected on BigQuery tables both at CREATE
-   * time and when reading an existing table modified directly in the metastore.
+   * Serialized Kryo filter, query plan, and cluster-only write keys must be rejected on BigQuery
+   * tables at CREATE time.
    */
   @Test
-  public void testCreateAndReadTableWithFilterAndPlanKeysRejected() throws Exception {
+  public void testCreateTableWithFilterPlanAndWriteKeysRejected() {
     initHive();
     for (String key :
         new String[] {
@@ -800,6 +800,14 @@ public abstract class TablePropertiesSecurityIntegrationTestsBase extends Integr
         }) {
       assertCreateTableRejected(null, "'" + key + "'='not-valid-kryo'", key);
     }
+  }
+
+  /**
+   * Serialized Kryo filter keys must be rejected when reading an existing BigQuery table modified
+   * directly in the metastore.
+   */
+  @Test
+  public void testExistingTableWithFilterKeyRejected() throws Exception {
     assertReadRejectedForExistingTable(
         "hive.io.filter.expr.serialized", "not-valid-kryo", "[hive.io.filter.expr.serialized]");
   }
