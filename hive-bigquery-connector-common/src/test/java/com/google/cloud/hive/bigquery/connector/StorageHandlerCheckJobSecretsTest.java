@@ -29,7 +29,10 @@ import java.io.Serializable;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import org.apache.hadoop.io.Text;
 import org.apache.hadoop.mapred.JobConf;
 import org.apache.hive.hcatalog.common.HCatConstants;
@@ -309,27 +312,14 @@ public class StorageHandlerCheckJobSecretsTest {
 
     JobConf jobConf = new JobConf(false);
     jobConf.set("fs.defaultFS", "file:///");
-    jobConf.set("bq.access.token", "fake-test-token");
-    jobConf.set("columns", "number,text");
     jobConf.set("hive.execution.engine", "mr");
     jobConf.set("has.map.work", "true");
     jobConf.set("hive.exec.plan", tempDir.toUri().toString());
-    jobConf.set("mapreduce.input.fileinputformat.inputdir", "/tmp/table_dir");
-    // Leave bq.table unset so createSplitsFromBigQueryReadStreams fails offline on
-    // opts.getTableId() right after column selection, without making any network call.
-    Throwable thrown =
-        assertThrows(
-            Throwable.class,
-            () -> BigQueryInputSplit.createSplitsFromBigQueryReadStreams(jobConf, 1));
-    for (Throwable t = thrown; t != null; t = t.getCause()) {
-      for (StackTraceElement frame : t.getStackTrace()) {
-        assertFalse(
-            frame.getMethodName().equals("getMapWork")
-                || frame.getMethodName().equals("getMRColumnProjections"),
-            "BigQueryInputSplit must not call Utilities.getMapWork, stack had: " + frame);
-      }
-    }
-    assertEquals(NullPointerException.class, thrown.getClass(), "Expected NPE on unset bq.table");
+    jobConf.set("hive.io.file.readcolumn.names", "other_col");
+    // Invoke getSelectedFields directly so this stays 100% offline with no GCP project/ADC needed.
+    Set<String> selected =
+        BigQueryInputSplit.getSelectedFields(jobConf, Arrays.asList("number", "text"));
+    assertEquals(new HashSet<>(Arrays.asList("number", "text")), selected);
   }
 
   @Test

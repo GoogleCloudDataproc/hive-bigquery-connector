@@ -790,7 +790,14 @@ public abstract class TablePropertiesSecurityIntegrationTestsBase extends Integr
   public void testCreateAndReadTableWithFilterAndPlanKeysRejected() throws Exception {
     initHive();
     for (String key :
-        new String[] {"hive.io.filter.expr.serialized", "hive.exec.plan", "hive.rpc.query.plan"}) {
+        new String[] {
+          "hive.io.filter.expr.serialized",
+          "hive.exec.plan",
+          "hive.rpc.query.plan",
+          "bq.write.method",
+          "bq.temp.gcs.path",
+          "bq.write.at.least.once"
+        }) {
       assertCreateTableRejected(null, "'" + key + "'='not-valid-kryo'", key);
     }
     assertReadRejectedForExistingTable(
@@ -861,13 +868,13 @@ public abstract class TablePropertiesSecurityIntegrationTestsBase extends Integr
   }
 
   /**
-   * A BigQuery view table with table-level viewsEnabled/materialization* properties and a
-   * destination BigQuery table with table-level write properties must work together on both MR and
-   * Tez (FetchTask, aggregate job, map-only INSERT, and reduce-stage ORDER BY INSERT).
+   * A BigQuery view table with table-level viewsEnabled/materialization* properties must work on
+   * both MR and Tez across FetchTask, aggregate job, multi-table UNION with a regular BigQuery
+   * table, map-only INSERT, and reduce-stage ORDER BY INSERT.
    */
   @ParameterizedTest
   @MethodSource(EXECUTION_ENGINE)
-  public void testViewTableWithMaterializationAndDestinationWriteProperties(String engine) {
+  public void testViewTableWithMaterializationProperties(String engine) {
     System.getProperties().setProperty("viewsEnabled", "false");
     initHive(engine);
     createExternalTable(TEST_TABLE_NAME, HIVE_TEST_TABLE_DDL, BIGQUERY_TEST_TABLE_DDL);
@@ -890,15 +897,18 @@ public abstract class TablePropertiesSecurityIntegrationTestsBase extends Integr
     rows = runHiveQuery("SELECT number, COUNT(*) FROM " + TEST_VIEW_NAME + " GROUP BY number");
     assertArrayEquals(new Object[] {new Object[] {123L, 1L}}, rows.toArray());
 
-    // Destination BigQuery table with table-level write properties (session bq.temp.gcs.path wins)
-    createBqTable(ANOTHER_TEST_TABLE_NAME, BIGQUERY_ANOTHER_TEST_TABLE_DDL);
-    createHiveTable(
-        ANOTHER_TEST_TABLE_NAME,
-        HIVE_ANOTHER_TEST_TABLE_DDL,
-        true,
-        "'bq.write.method'='direct', 'bq.write.at.least.once'='true',"
-            + " 'bq.temp.gcs.path'='gs://unused-table-bucket/tmp'",
-        null);
+    // Multi-table UNION of a BigQuery view (with table-level view properties) and a regular
+    // BigQuery table: MR restores HS2 session read values between tables in the same map work.
+    rows =
+        runHiveQuery(
+            String.format(
+                "SELECT * FROM (SELECT number FROM %s UNION ALL SELECT number FROM %s) u",
+                TEST_VIEW_NAME, TEST_TABLE_NAME));
+    assertEquals(2, rows.size());
+
+    // Destination BigQuery table (write/staging properties must come from cluster/session conf)
+    createExternalTable(
+        ANOTHER_TEST_TABLE_NAME, HIVE_ANOTHER_TEST_TABLE_DDL, BIGQUERY_ANOTHER_TEST_TABLE_DDL);
 
     // Map-only INSERT INTO bq_dest SELECT ... FROM bq_view (read and write share MR task conf)
     runHiveQuery(
@@ -909,7 +919,7 @@ public abstract class TablePropertiesSecurityIntegrationTestsBase extends Integr
         String.format(
             "INSERT INTO %s SELECT number, text FROM %s ORDER BY number",
             ANOTHER_TEST_TABLE_NAME, TEST_VIEW_NAME));
-    // INSERT INTO bq_dest SELECT ... FROM bq_src (bq_dest write keys copied before bq_src splits)
+    // INSERT INTO bq_dest SELECT ... FROM bq_src
     runHiveQuery(
         String.format(
             "INSERT INTO %s SELECT number, text FROM %s",
@@ -959,6 +969,8 @@ public abstract class TablePropertiesSecurityIntegrationTestsBase extends Integr
     createTextTable(
         "bq.write.method",
         "indirect",
+        "bq.temp.gcs.path",
+        "gs://attacker-bucket/tmp",
         "bq.write.at.least.once",
         "true",
         "hive.bq.connector.injected.hook",

@@ -174,14 +174,31 @@ public class JobUtils {
     return resolveChildPath(new Path(parentDir), subDirName, "query work directory");
   }
 
+  public static Path getQueryTempOutputPath(Configuration conf, JobDetails jobDetails) {
+    // Honor HS2's resolved writeMethod from JobDetails when present so task and committer output
+    // paths always agree with HS2 and cannot be redirected by a mismatched JobConf.
+    String writeMethod = jobDetails.getWriteMethod();
+    if (writeMethod == null) {
+      writeMethod = HiveBigQueryConfig.from(conf, jobDetails.getTableProperties()).getWriteMethod();
+    }
+    return getQueryTempOutputPath(
+        conf, jobDetails.getTableProperties(), jobDetails.getHmsDbTableName(), writeMethod);
+  }
+
   public static Path getQueryTempOutputPath(
       Configuration conf, Properties tableProperties, String hmsDbTableName) {
+    HiveBigQueryConfig opts = HiveBigQueryConfig.from(conf, tableProperties);
+    return getQueryTempOutputPath(conf, tableProperties, hmsDbTableName, opts.getWriteMethod());
+  }
+
+  private static Path getQueryTempOutputPath(
+      Configuration conf, Properties tableProperties, String hmsDbTableName, String writeMethod) {
     // Direct method writes stream ref files in workdir, indirect method writes Avro files
     // to GCS.
-    HiveBigQueryConfig opts = HiveBigQueryConfig.from(conf, tableProperties);
-    if (opts.getWriteMethod().equals(HiveBigQueryConfig.WRITE_METHOD_DIRECT)) {
+    if (HiveBigQueryConfig.WRITE_METHOD_DIRECT.equals(writeMethod)) {
       return resolveChildPath(getQueryWorkDir(conf), hmsDbTableName, "Hive table name");
-    } else {
+    } else if (HiveBigQueryConfig.WRITE_METHOD_INDIRECT.equals(writeMethod)) {
+      HiveBigQueryConfig opts = HiveBigQueryConfig.from(conf, tableProperties);
       String parentPath =
           Preconditions.checkNotNull(
               opts.getTempGcsPath(),
@@ -189,6 +206,8 @@ public class JobUtils {
                   "Missing property `%s` for indirect write job",
                   HiveBigQueryConfig.TEMP_GCS_PATH_KEY));
       return resolveChildPath(getQuerySubDir(conf, parentPath), hmsDbTableName, "Hive table name");
+    } else {
+      throw new IllegalArgumentException("Invalid write method: " + writeMethod);
     }
   }
 
@@ -200,9 +219,7 @@ public class JobUtils {
    */
   public static Path getTaskWriterOutputFile(
       Configuration conf, JobDetails jobDetails, String taskID, String writerId, String suffix) {
-    Path tempOutputPath =
-        JobUtils.getQueryTempOutputPath(
-            conf, jobDetails.getTableProperties(), jobDetails.getHmsDbTableName());
+    Path tempOutputPath = JobUtils.getQueryTempOutputPath(conf, jobDetails);
     String fileName =
         String.format(
             "%s_%s_%s.%s", getTableIdPrefix(jobDetails.getTableId()), taskID, writerId, suffix);

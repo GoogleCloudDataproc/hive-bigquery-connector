@@ -85,7 +85,7 @@ public class BigQueryOutputFormat
       throw new IllegalArgumentException(
           TablePropertiesValidator.readWriteErrorMessage(hmsDbTableName, deniedKeys));
     }
-    if (jobDetails.getWriteMethod().equals(HiveBigQueryConfig.WRITE_METHOD_INDIRECT)) {
+    if (jobDetails.getValidatedWriteMethod().equals(HiveBigQueryConfig.WRITE_METHOD_INDIRECT)) {
       return new IndirectAvroRecordWriter(jobConf, jobDetails);
     } else {
       return new DirectRecordWriter(jobConf, jobDetails);

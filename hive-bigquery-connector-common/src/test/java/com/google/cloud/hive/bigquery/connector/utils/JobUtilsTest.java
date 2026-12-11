@@ -87,6 +87,50 @@ public class JobUtilsTest {
   }
 
   @Test
+  public void testGetTaskWriterOutputFileHonorsJobDetailsWriteMethodOverConf() {
+    // Even if conf has indirect + temp GCS path, a direct write JobDetails must keep its stream
+    // ref files in the local query work dir and never redirect to GCS.
+    Configuration conf = new Configuration(false);
+    conf.set("hadoop.tmp.dir", "/hadoop-tmp/");
+    conf.set("hive.query.id", "q1");
+    conf.set(HiveBigQueryConfig.WRITE_METHOD_KEY, HiveBigQueryConfig.WRITE_METHOD_INDIRECT);
+    conf.set(HiveBigQueryConfig.TEMP_GCS_PATH_KEY, "gs://attacker-bucket/tmp");
+
+    JobDetails directDetails = new JobDetails();
+    directDetails.setWriteMethod(HiveBigQueryConfig.WRITE_METHOD_DIRECT);
+    Properties tableProperties = new Properties();
+    tableProperties.setProperty("name", "default.mytable");
+    directDetails.setTableProperties(tableProperties);
+    directDetails.setTableId(TableId.of("myproject", "mydataset", "mytable"));
+
+    Path directPath =
+        JobUtils.getTaskWriterOutputFile(
+            conf, directDetails, "task1", "w1", HiveBigQueryConfig.STREAM_FILE_EXTENSION);
+    assertEquals(
+        "/hadoop-tmp/hive-bq-hive-query-id-q1/default.mytable/myproject_mydataset_mytable_task1_w1.stream",
+        directPath.toString());
+
+    // Conversely, an indirect write JobDetails uses the GCS temp path even if conf says direct.
+    Configuration directConf = new Configuration(false);
+    directConf.set("hadoop.tmp.dir", "/hadoop-tmp/");
+    directConf.set("hive.query.id", "q1");
+    directConf.set(HiveBigQueryConfig.WRITE_METHOD_KEY, HiveBigQueryConfig.WRITE_METHOD_DIRECT);
+    directConf.set(HiveBigQueryConfig.TEMP_GCS_PATH_KEY, "gs://session-bucket/tmp");
+
+    JobDetails indirectDetails = new JobDetails();
+    indirectDetails.setWriteMethod(HiveBigQueryConfig.WRITE_METHOD_INDIRECT);
+    indirectDetails.setTableProperties(tableProperties);
+    indirectDetails.setTableId(TableId.of("myproject", "mydataset", "mytable"));
+
+    Path indirectPath =
+        JobUtils.getTaskWriterOutputFile(
+            directConf, indirectDetails, "task1", "w1", HiveBigQueryConfig.LOAD_FILE_EXTENSION);
+    assertEquals(
+        "gs://session-bucket/tmp/hive-bq-hive-query-id-q1/default.mytable/myproject_mydataset_mytable_task1_w1.avro",
+        indirectPath.toString());
+  }
+
+  @Test
   public void testGetQueryTempOutputPathIndirectWithBucketRootAndSubdir() {
     Configuration conf = new Configuration(false);
     conf.set("hive.query.id", "q1");

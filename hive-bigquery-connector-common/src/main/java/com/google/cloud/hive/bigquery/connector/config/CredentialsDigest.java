@@ -61,8 +61,8 @@ public final class CredentialsDigest {
    *   <li>{@link #READ}: shared cluster-only credential/GCS/work-dir/hook settings plus
    *       view/materialization settings (which may come from the BigQuery table being read, but not
    *       from another table).
-   *   <li>{@link #WRITE}: shared cluster-only settings plus staging/write settings (which may come
-   *       from the BigQuery table being written, but not from another table).
+   *   <li>{@link #WRITE}: shared cluster-only settings plus staging/write settings (cluster or
+   *       session-only; denied on BigQuery tables and never overlaid from table properties).
    * </ul>
    */
   public enum Scope {
@@ -150,8 +150,9 @@ public final class CredentialsDigest {
           HCAT_INPUT_MARKER_KEY);
 
   /**
-   * Write-only staging and write-mode settings, matched case-insensitively. Allowed on the BigQuery
-   * table being written, but another table must not inject them.
+   * Write-only staging and write-mode settings, matched case-insensitively. Denied on BigQuery
+   * tables and must only come from cluster/session configuration, so neither BigQuery tables nor
+   * another table in the query can inject them.
    */
   static final ImmutableSet<String> WRITE_ONLY_COVERED_KEYS =
       ImmutableSet.of("bq.temp.gcs.path", "bq.write.method", "bq.write.at.least.once");
@@ -305,29 +306,6 @@ public final class CredentialsDigest {
     }
   }
 
-  /**
-   * Pins covered, non-denied write properties from a BigQuery table's properties into its job
-   * properties when the session configuration does not already set them. This matches Hive's
-   * fill-only write semantics (session wins) while ensuring HCatalog writes (which copy {@code
-   * jobProperties} rather than {@code tableDesc.getProperties()}) receive the same effective
-   * settings as the write digest.
-   */
-  public static void pinWriteTableProperties(
-      Configuration sessionConf, Properties tableProperties, Map<String, String> jobProperties) {
-    if (tableProperties == null || jobProperties == null) {
-      return;
-    }
-    for (String key : new TreeSet<>(tableProperties.stringPropertyNames())) {
-      if (isCovered(key, Scope.WRITE) && !TablePropertiesValidator.isDenied(key)) {
-        String value = tableProperties.getProperty(key);
-        String trimmedKey = key.trim();
-        if (value != null && sessionConf.get(trimmedKey) == null) {
-          jobProperties.put(trimmedKey, value);
-        }
-      }
-    }
-  }
-
   /** Returns the covered settings with their effective (variable-substituted) values. */
   static SortedMap<String, String> coveredSettings(Configuration conf, Scope scope) {
     SortedMap<String, String> settings = new TreeMap<>();
@@ -365,15 +343,12 @@ public final class CredentialsDigest {
    * table's own covered, non-denied properties for {@code scope}.
    *
    * <p>Only covered, non-denied keys are overlaid (never arbitrary table properties) so a table
-   * cannot alter {@code ${...}} variable expansion inside covered cluster settings.
-   *
-   * <p>For {@link Scope#READ}, overlaid properties override session values (matching {@link
-   * #pinReadTableProperties}). For {@link Scope#WRITE}, overlaid properties are fill-only (matching
-   * Hive's {@code Utilities.copyTableJobPropertiesToConf} and {@link #pinWriteTableProperties},
-   * where session values win).
+   * cannot alter {@code ${...}} variable expansion inside covered cluster settings. For {@link
+   * Scope#READ}, overlaid properties override session values (matching {@link
+   * #pinReadTableProperties}). For {@link Scope#WRITE}, table properties are never overlaid.
    */
   public static String compute(Configuration conf, Properties tableProperties, Scope scope) {
-    if (tableProperties == null || tableProperties.isEmpty()) {
+    if (tableProperties == null || tableProperties.isEmpty() || scope != Scope.READ) {
       return compute(conf, scope);
     }
     Configuration effective = null;
@@ -385,21 +360,10 @@ public final class CredentialsDigest {
       if (value == null) {
         continue;
       }
-      String trimmedKey = key.trim();
-      if (scope == Scope.READ) {
-        if (effective == null) {
-          effective = new Configuration(conf);
-        }
-        effective.set(trimmedKey, value);
-      } else {
-        Configuration current = effective == null ? conf : effective;
-        if (current.get(trimmedKey) == null) {
-          if (effective == null) {
-            effective = new Configuration(conf);
-          }
-          effective.set(trimmedKey, value);
-        }
+      if (effective == null) {
+        effective = new Configuration(conf);
       }
+      effective.set(key.trim(), value);
     }
     return compute(effective == null ? conf : effective, scope);
   }

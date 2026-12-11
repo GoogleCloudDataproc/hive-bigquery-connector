@@ -218,34 +218,61 @@ public abstract class BigQueryStorageHandlerTestBase {
             "storage_handler",
             "com.google.cloud.hive.bigquery.connector.BigQueryStorageHandler",
             CredentialsDigest.DIGEST_KEY,
-            CredentialsDigest.compute(
-                storageHandler.getConf(),
-                tableDesc.getProperties(),
-                CredentialsDigest.Scope.WRITE));
+            CredentialsDigest.compute(storageHandler.getConf(), CredentialsDigest.Scope.WRITE));
   }
 
   @Test
-  public void testConfigureOutputJobPropertiesFillOnlyWriteOverlayAndPinning() {
-    BigQueryStorageHandlerBase storageHandler = createConfiguredStorageHandler();
-    storageHandler.getConf().set("mapreduce.lib.hcatoutput.id", "123");
-    storageHandler.getConf().set("bq.temp.gcs.path", "gs://session-bucket/tmp");
-    TableDesc tableDesc =
-        createTableDesc(
-            "bq.temp.gcs.path", "gs://table-bucket/tmp", "bq.write.at.least.once", "true");
-    Map<String, String> jobProperties = new HashMap<>();
-    storageHandler.configureOutputJobProperties(tableDesc, jobProperties);
-    // Session wins for bq.temp.gcs.path (not pinned), while absent bq.write.at.least.once is pinned
-    assertThat(jobProperties)
+  public void testConfigureOutputJobPropertiesRejectsWriteMethodAndStagingProperties() {
+    for (String[] entry :
+        new String[][] {
+          {"bq.temp.gcs.path", "gs://attacker-bucket/tmp"},
+          {"bq.write.method", "indirect"},
+          {"bq.write.at.least.once", "true"}
+        }) {
+      BigQueryStorageHandlerBase storageHandler = createConfiguredStorageHandler();
+      TableDesc tableDesc = createTableDesc(entry[0], entry[1]);
+      IllegalArgumentException exception =
+          assertThrows(
+              IllegalArgumentException.class,
+              () -> storageHandler.configureOutputJobProperties(tableDesc, new HashMap<>()),
+              entry[0]);
+      assertMessageHasKeysButNotValue(exception, "[" + entry[0] + "]", "('" + entry[0] + "')");
+    }
+  }
+
+  @Test
+  public void testConfigureOutputJobPropertiesMultiInsertSharedWriteDigest() {
+    // Two BigQuery output tables in one MR multi-insert share one HS2 session configuration and
+    // must produce identical Scope.WRITE digests without pinning write keys from table properties.
+    Configuration sessionConf = new Configuration(false);
+    sessionConf.set("mapreduce.lib.hcatoutput.id", "123");
+    sessionConf.set("bq.write.method", "indirect");
+    sessionConf.set("bq.temp.gcs.path", "gs://session-bucket/tmp");
+    sessionConf.set("bq.write.at.least.once", "true");
+
+    BigQueryStorageHandlerBase handler1 = createStorageHandler();
+    handler1.setConf(new Configuration(sessionConf));
+    Map<String, String> jobProps1 = new HashMap<>();
+    handler1.configureOutputJobProperties(createTableDesc("name", "default.bq_dest_1"), jobProps1);
+
+    BigQueryStorageHandlerBase handler2 = createStorageHandler();
+    handler2.setConf(new Configuration(sessionConf));
+    Map<String, String> jobProps2 = new HashMap<>();
+    handler2.configureOutputJobProperties(createTableDesc("name", "default.bq_dest_2"), jobProps2);
+
+    String expectedDigest = CredentialsDigest.compute(sessionConf, CredentialsDigest.Scope.WRITE);
+    assertThat(jobProps1)
         .containsExactly(
             "storage_handler",
             StorageHandlerCheck.STORAGE_HANDLER_CLASS,
-            "bq.write.at.least.once",
-            "true",
             CredentialsDigest.DIGEST_KEY,
-            CredentialsDigest.compute(
-                storageHandler.getConf(),
-                tableDesc.getProperties(),
-                CredentialsDigest.Scope.WRITE));
+            expectedDigest);
+    assertThat(jobProps2).containsExactlyEntriesIn(jobProps1);
+
+    JobConf sharedMrJobConf = new JobConf(sessionConf);
+    jobProps1.forEach(sharedMrJobConf::set);
+    jobProps2.forEach(sharedMrJobConf::set);
+    StorageHandlerCheck.checkWriteCredentialsDigest(sharedMrJobConf);
   }
 
   @Test

@@ -727,10 +727,11 @@ case and leading or trailing whitespace:
   `hive.bq.connector.`, `hive.io.filter.`, `hive.security.`, or `hive.added.`. This covers the GCS
   connector's credentials, endpoints, proxies, and file system classes, Hadoop credential providers,
   serialized Hive filter expressions, added JARs/files, and HCatalog job info objects.
-* The connector's internal keys `bq.output.tables`, `bq.create.tables`,
+* The connector's internal and cluster-only write keys `bq.output.tables`, `bq.create.tables`,
   `...this.is.an.output.job...`, `bq.connector.query.id`, `hcat.output.schema`,
-  `bq.connector.credentials.digest`, `bq.connector.read.digest`, `bq.connector.split.claim`, and
-  `bq.connector.split.digest`.
+  `bq.connector.credentials.digest`, `bq.connector.read.digest`, `bq.connector.split.claim`,
+  `bq.connector.split.digest`, `bq.connector.hcat.input`, `bq.connector.read.session.values`,
+  `bq.temp.gcs.path`, `bq.write.method`, and `bq.write.at.least.once`.
 * Hive and Hadoop query plan, code-loading, hook, committer, work-directory, query-ID, and
   serialization keys: `hive.exec.plan`, `hive.rpc.query.plan`, `has.map.work`, `has.reduce.work`,
   `sarg.pushdown`, `hive.aux.jars.path`, `hive.reloadable.aux.jars.path`, `hive.jar.path`,
@@ -765,8 +766,8 @@ had when it compiled the query:
 * For reads: also `viewsEnabled`, `materializationProject`, `viewMaterializationProject`,
   `materializationDataset`, `viewMaterializationDataset`, and
   `materializationExpirationTimeInMinutes` (still allowed on the BigQuery table being read).
-* For writes: also `bq.temp.gcs.path`, `bq.write.method`, and `bq.write.at.least.once` (still
-  allowed on the BigQuery table being written, with session values taking precedence).
+* For writes: also `bq.temp.gcs.path`, `bq.write.method`, and `bq.write.at.least.once` (must only
+  be set in the cluster or session configuration, never on table properties).
 
 Keep cluster-level covered properties the same in the HiveServer2 and worker configurations, and
 don't add them to `hive.conf.hidden.list` (for example, `bq.credentials.key`,
@@ -795,10 +796,13 @@ the one in the `HADOOP_TOKEN_FILE_LOCATION` environment variable, because these 
 secrets.
 
 For Pig and HCatalog jobs, the connector only deserializes the classes that make up HCatalog's job
-information objects, and never deserializes `mapreduce.lib.hcat.job.info` during split computation
-or task execution. On Hive 3.x, HCatalog readers must pass a MapReduce `Job` or `JobConf` (not a
-plain `Configuration`) to `HCatInputFormat.setInput` so the connector can record its read job
-secrets.
+information objects. On Hive 2.x and 3.x, it extracts metadata from `mapreduce.lib.hcat.job.info`
+once during `configureInputJobProperties` and never deserializes it during split computation or task
+execution. On Hive 1.x (where HCatalog hasn't populated `InputJobInfo.partitions` yet during
+`configureInputJobProperties`), allowlisted deserialization is deferred to `BigQueryInputFormat`
+only when the digest-protected `bq.connector.hcat.input` marker is set. On Hive 3.x, HCatalog
+readers must pass a MapReduce `Job` or `JobConf` (not a plain `Configuration`) to
+`HCatInputFormat.setInput` so the connector can record its read job secrets.
 
 To avoid Kryo deserialization of `hive.exec.plan` from shared MapReduce job configurations,
 MapReduce jobs select all columns of BigQuery tables (Tez, fetch tasks, and HCatalog still prune

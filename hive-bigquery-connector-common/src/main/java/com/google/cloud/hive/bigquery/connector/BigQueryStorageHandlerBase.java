@@ -299,7 +299,6 @@ public abstract class BigQueryStorageHandlerBase
     validateTableProperties(tableDesc, /* allowClearedFilter= */ false);
     Properties tableProperties = tableDesc.getProperties();
     if (jobProperties != null) {
-      CredentialsDigest.pinWriteTableProperties(conf, tableProperties, jobProperties);
       jobProperties.put(
           hive_metastoreConstants.META_TABLE_STORAGE, StorageHandlerCheck.STORAGE_HANDLER_CLASS);
       // conf is the session's configuration, before Hive adds any table's properties to it. Hive
@@ -307,7 +306,7 @@ public abstract class BigQueryStorageHandlerBase
       // override this. See CredentialsDigest.
       jobProperties.put(
           CredentialsDigest.DIGEST_KEY,
-          CredentialsDigest.compute(conf, tableProperties, CredentialsDigest.Scope.WRITE));
+          CredentialsDigest.compute(conf, CredentialsDigest.Scope.WRITE));
     }
 
     // Special treatment for HCatalog

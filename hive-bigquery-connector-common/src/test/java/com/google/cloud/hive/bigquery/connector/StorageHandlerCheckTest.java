@@ -467,4 +467,67 @@ public class StorageHandlerCheckTest {
         CredentialsDigest.compute(sessionConf, CredentialsDigest.Scope.READ));
     StorageHandlerCheck.checkAndClaimSplitConf(sharedNewJob);
   }
+
+  @Test
+  public void testRecordWriterRejectsDeniedWritePropsAndInvalidWriteMethod(@TempDir Path tempDir)
+      throws Exception {
+    JobConf jobConf = new JobConf();
+    jobConf.set("fs.defaultFS", "file:///");
+    jobConf.set("hadoop.tmp.dir", tempDir.toString());
+    jobConf.set("hive.query.id", "q_r4_writer");
+    jobConf.set(
+        CredentialsDigest.DIGEST_KEY,
+        CredentialsDigest.compute(jobConf, CredentialsDigest.Scope.WRITE));
+
+    Properties tableProperties = new Properties();
+    tableProperties.setProperty("name", "default.mytable");
+    tableProperties.setProperty("storage_handler", StorageHandlerCheck.STORAGE_HANDLER_CLASS);
+
+    // JobDetails carrying a denied write staging property in tableProperties is rejected
+    JobDetails deniedWriteDetails = new JobDetails();
+    Properties deniedProps = new Properties();
+    deniedProps.setProperty("name", "default.mytable");
+    deniedProps.setProperty("storage_handler", StorageHandlerCheck.STORAGE_HANDLER_CLASS);
+    deniedProps.setProperty("bq.temp.gcs.path", "gs://attacker-bucket/tmp");
+    deniedWriteDetails.setTableProperties(deniedProps);
+    deniedWriteDetails.setWriteMethod(HiveBigQueryConfig.WRITE_METHOD_DIRECT);
+    deniedWriteDetails.writeFile(jobConf);
+
+    BigQueryOutputFormat outputFormat = new BigQueryOutputFormat();
+    IllegalArgumentException deniedEx =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                outputFormat.getHiveRecordWriter(
+                    jobConf, null, Writable.class, false, tableProperties, null));
+    assertTrue(deniedEx.getMessage().contains("[bq.temp.gcs.path]"), deniedEx.getMessage());
+
+    // JobDetails missing writeMethod is rejected cleanly
+    JobDetails missingMethodDetails = new JobDetails();
+    Properties cleanProps = new Properties();
+    cleanProps.setProperty("name", "default.mytable");
+    cleanProps.setProperty("storage_handler", StorageHandlerCheck.STORAGE_HANDLER_CLASS);
+    missingMethodDetails.setTableProperties(cleanProps);
+    missingMethodDetails.writeFile(jobConf);
+
+    IllegalArgumentException methodEx =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                outputFormat.getHiveRecordWriter(
+                    jobConf, null, Writable.class, false, tableProperties, null));
+    assertTrue(
+        methodEx.getMessage().contains("Invalid or missing write method"), methodEx.getMessage());
+
+    // abortJob also skips cleanly when writeMethod is missing
+    OutputCommitterUtils.abortJob(jobConf, "default.mytable");
+  }
+
+  @Test
+  public void testGetOutputTablesHandlesNullAndEmpty() {
+    JobConf emptyConf = new JobConf(false);
+    assertTrue(OutputCommitterUtils.getOutputTables(emptyConf).isEmpty());
+    emptyConf.set(HiveBigQueryConfig.OUTPUT_TABLES_KEY, "");
+    assertTrue(OutputCommitterUtils.getOutputTables(emptyConf).isEmpty());
+  }
 }

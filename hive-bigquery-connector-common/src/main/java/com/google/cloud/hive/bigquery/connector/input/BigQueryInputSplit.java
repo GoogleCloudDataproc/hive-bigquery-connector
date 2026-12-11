@@ -271,7 +271,8 @@ public class BigQueryInputSplit extends HiveInputSplit implements Writable {
     return hiveSplitSize;
   }
 
-  static Set<String> getSelectedFields(JobConf jobConf, List<String> columnNames) {
+  @VisibleForTesting
+  public static Set<String> getSelectedFields(JobConf jobConf, List<String> columnNames) {
     Set<String> selectedFields;
     String engine = HiveConf.getVar(jobConf, HiveConf.ConfVars.HIVE_EXECUTION_ENGINE);
     if (engine.equals("mr") && HiveUtils.isMRJob(jobConf)) {

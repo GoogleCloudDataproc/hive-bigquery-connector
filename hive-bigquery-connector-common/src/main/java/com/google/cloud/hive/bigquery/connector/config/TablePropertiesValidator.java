@@ -82,6 +82,10 @@ public final class TablePropertiesValidator {
           CredentialsDigest.SPLIT_DIGEST_KEY,
           CredentialsDigest.HCAT_INPUT_MARKER_KEY,
           CredentialsDigest.READ_SESSION_VALUES_KEY,
+          // Write-mode and staging options are read only from cluster/session configuration
+          HiveBigQueryConfig.TEMP_GCS_PATH_KEY,
+          HiveBigQueryConfig.WRITE_METHOD_KEY,
+          HiveBigQueryConfig.WRITE_AT_LEAST_ONCE_KEY,
           // Query plan, deserialization, code/JAR loading, hooks, committers, and work-dir paths
           "hive.exec.plan",
           "hive.rpc.query.plan",

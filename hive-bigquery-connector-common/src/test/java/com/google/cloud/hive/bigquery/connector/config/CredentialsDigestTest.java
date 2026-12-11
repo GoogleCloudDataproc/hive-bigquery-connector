@@ -230,21 +230,21 @@ public class CredentialsDigestTest {
             conf("viewsEnabled", "true", "materializationDataset", "table_ds"), Scope.READ),
         CredentialsDigest.compute(readSession, readTableProps, Scope.READ));
 
-    // WRITE scope: fill-only (session wins when already set)
+    // WRITE scope: table properties are never overlaid (staging/write keys are cluster/session-only
+    // and denied on BigQuery tables)
     Configuration writeSession = conf("bq.temp.gcs.path", "gs://session-bucket/tmp");
     Properties writeTableProps =
         props(
             "bq.temp.gcs.path",
             "gs://table-bucket/tmp",
+            "bq.write.method",
+            "indirect",
             "bq.write.at.least.once",
             "true",
-            // Denied key must never be overlaid
             "bq.access.token",
             "evil-token");
     assertEquals(
-        CredentialsDigest.compute(
-            conf("bq.temp.gcs.path", "gs://session-bucket/tmp", "bq.write.at.least.once", "true"),
-            Scope.WRITE),
+        CredentialsDigest.compute(writeSession, Scope.WRITE),
         CredentialsDigest.compute(writeSession, writeTableProps, Scope.WRITE));
   }
 
@@ -266,7 +266,7 @@ public class CredentialsDigestTest {
   }
 
   @Test
-  public void testPinReadAndWriteTableProperties() {
+  public void testPinReadTableProperties() {
     Properties readProps =
         props(
             "viewsEnabled",
@@ -282,20 +282,6 @@ public class CredentialsDigestTest {
     assertEquals(2, readJobProps.size());
     assertEquals("true", readJobProps.get("viewsEnabled"));
     assertEquals("ds", readJobProps.get("materializationDataset"));
-
-    Configuration writeSession = conf("bq.temp.gcs.path", "gs://session/tmp");
-    Properties writeProps =
-        props(
-            "bq.temp.gcs.path",
-            "gs://table/tmp",
-            "bq.write.at.least.once",
-            "true",
-            "bq.access.token",
-            "secret");
-    Map<String, String> writeJobProps = new HashMap<>();
-    CredentialsDigest.pinWriteTableProperties(writeSession, writeProps, writeJobProps);
-    assertEquals(1, writeJobProps.size());
-    assertEquals("true", writeJobProps.get("bq.write.at.least.once"));
   }
 
   @Test

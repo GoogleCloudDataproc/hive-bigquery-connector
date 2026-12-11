@@ -52,7 +52,7 @@ public class OutputCommitterUtils {
       // For integration testing only
       throw new RuntimeException(HiveBigQueryConfig.FORCED_COMMIT_FAILURE_ERROR_MESSAGE);
     }
-    if (jobDetails.getWriteMethod().equals(HiveBigQueryConfig.WRITE_METHOD_DIRECT)) {
+    if (jobDetails.getValidatedWriteMethod().equals(HiveBigQueryConfig.WRITE_METHOD_DIRECT)) {
       DirectOutputCommitter.commitJob(conf, jobDetails);
     } else {
       IndirectOutputCommitter.commitJob(conf, jobDetails);
@@ -76,19 +76,18 @@ public class OutputCommitterUtils {
       LOG.warn("Skipping the abort for table {}: job details file is empty", hmsDbTableName);
       return;
     }
+    String writeMethod;
     try {
       StorageHandlerCheck.check(jobDetails.getTableProperties());
+      writeMethod = jobDetails.getValidatedWriteMethod();
     } catch (IllegalArgumentException e) {
       // Don't fail: aborting runs after another failure, and a table that doesn't use the
       // connector's storage handler never had anything written by the connector
-      LOG.warn(
-          "Skipping the abort for table {}: it doesn't use the BigQuery connector's storage"
-              + " handler",
-          hmsDbTableName);
+      LOG.warn("Skipping the abort for table {}: {}", hmsDbTableName, e.getMessage());
       return;
     }
     try {
-      if (jobDetails.getWriteMethod().equals(HiveBigQueryConfig.WRITE_METHOD_DIRECT)) {
+      if (writeMethod.equals(HiveBigQueryConfig.WRITE_METHOD_DIRECT)) {
         DirectOutputCommitter.abortJob(conf, jobDetails);
       }
       // Note: The IndirectOutputCommitter doesn't have an abortJob() method.
@@ -109,7 +108,7 @@ public class OutputCommitterUtils {
   /** Returns the list of output tables for the current job. */
   public static Set<String> getOutputTables(Configuration conf) {
     String outputTables = conf.get(HiveBigQueryConfig.OUTPUT_TABLES_KEY);
-    if (outputTables == null) {
+    if (outputTables == null || outputTables.isEmpty()) {
       return Collections.emptySet();
     }
     return Sets.newHashSet(HiveBigQueryConfig.OUTPUT_TABLE_NAMES_SPLITTER.split(outputTables));
