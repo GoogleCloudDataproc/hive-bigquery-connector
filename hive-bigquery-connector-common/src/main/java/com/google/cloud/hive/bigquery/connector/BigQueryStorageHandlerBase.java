@@ -156,11 +156,11 @@ public abstract class BigQueryStorageHandlerBase
     if (!isBigQueryOutputTable) {
       return;
     }
-    String engine = HiveConf.getVar(conf, HiveConf.ConfVars.HIVE_EXECUTION_ENGINE).toLowerCase();
-    if ((engine.equals("tez") && HiveUtils.enableCommitterInTez(conf))) {
+    String engine = HiveConf.getVar(conf, HiveConf.ConfVars.HIVE_EXECUTION_ENGINE);
+    if ("tez".equalsIgnoreCase(engine) && HiveUtils.enableCommitterInTez(conf)) {
       // This version of Hive enables tez committer HIVE-24629
       conf.set(HiveBigQueryConfig.HADOOP_COMMITTER_CLASS_KEY, NoOpCommitter.class.getName());
-    } else if (engine.equals("mr")) {
+    } else if ("mr".equalsIgnoreCase(engine)) {
       jobConf.set(
           HiveBigQueryConfig.HADOOP_COMMITTER_CLASS_KEY, BigQueryOutputCommitter.class.getName());
     }

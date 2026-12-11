@@ -275,7 +275,7 @@ public class BigQueryInputSplit extends HiveInputSplit implements Writable {
   public static Set<String> getSelectedFields(JobConf jobConf, List<String> columnNames) {
     Set<String> selectedFields;
     String engine = HiveConf.getVar(jobConf, HiveConf.ConfVars.HIVE_EXECUTION_ENGINE);
-    if (engine.equals("mr") && HiveUtils.isMRJob(jobConf)) {
+    if ("mr".equalsIgnoreCase(engine) && HiveUtils.isMRJob(jobConf)) {
       // Workaround for HIVE-27115: on MapReduce, HiveInputFormat overwrites
       // hive.io.file.readcolumn.names/ids with the next table's columns before computing splits
       // for the current table. Select all columns rather than calling Utilities.getMapWork(jobConf)
