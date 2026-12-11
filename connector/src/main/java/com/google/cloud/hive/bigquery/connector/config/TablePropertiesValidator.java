@@ -67,6 +67,7 @@ public final class TablePropertiesValidator {
           "hcat.output.schema",
           CredentialsDigest.DIGEST_KEY,
           CredentialsDigest.READ_DIGEST_KEY,
+          CredentialsDigest.READ_SESSION_VALUES_KEY,
           CredentialsDigest.SPLIT_CLAIM_KEY,
           // Query plan, deserialization, code/JAR loading, hooks, and work-dir path keys
           "hive.exec.plan",

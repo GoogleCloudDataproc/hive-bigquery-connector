@@ -159,16 +159,30 @@ public final class StorageHandlerCheck {
   }
 
   /**
-   * Throws unless the job configuration's write-scoped settings (credentials and staging/write
-   * options) match the digest the storage handler recorded as a job property of the output table at
-   * compile time.
+   * Consumes the read session snapshot secret and restores MapReduce's shared {@code JobConf} to
+   * its pre-overlay HS2 session values for read-only covered keys. Only call after {@link
+   * #checkAndClaimSplitConf} succeeds on a MapReduce job (never on a FetchTask).
+   */
+  public static void restoreMrReadSessionValues(JobConf jobConf) {
+    String encoded = getSecret(jobConf, CredentialsDigest.READ_SESSION_VALUES_KEY);
+    if (jobConf.getCredentials() != null) {
+      jobConf.getCredentials().removeSecretKey(new Text(CredentialsDigest.READ_SESSION_VALUES_KEY));
+    }
+    if (encoded != null) {
+      CredentialsDigest.restoreReadSessionValues(jobConf, encoded);
+    }
+  }
+
+  /**
+   * Throws unless the job configuration's credential settings match the digest the storage handler
+   * recorded as a job property of the output table at compile time.
    */
   public static void checkWriteCredentialsDigest(Configuration jobConf) {
     String expected = jobConf.getRaw(CredentialsDigest.DIGEST_KEY);
     if (expected == null) {
       throw new IllegalArgumentException(errorMessage());
     }
-    CredentialsDigest.verify(jobConf, expected, CredentialsDigest.Scope.WRITE);
+    CredentialsDigest.verify(jobConf, expected, CredentialsDigest.Scope.CREDENTIALS);
   }
 
   /**
@@ -214,7 +228,7 @@ public final class StorageHandlerCheck {
     BigQueryStorageHandler.setGCSAccessTokenProvider(gcsConf);
     gcsConf.set(
         CredentialsDigest.DIGEST_KEY,
-        CredentialsDigest.compute(gcsConf, CredentialsDigest.Scope.WRITE));
+        CredentialsDigest.compute(gcsConf, CredentialsDigest.Scope.CREDENTIALS));
     return gcsConf;
   }
 

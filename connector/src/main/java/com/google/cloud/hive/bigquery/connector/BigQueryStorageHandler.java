@@ -190,7 +190,7 @@ public class BigQueryStorageHandler implements HiveStoragePredicateHandler, Hive
     Properties tableProperties = tableDesc.getProperties();
     jobProperties.put(
         CredentialsDigest.DIGEST_KEY,
-        CredentialsDigest.compute(conf, tableProperties, CredentialsDigest.Scope.WRITE));
+        CredentialsDigest.compute(conf, CredentialsDigest.Scope.CREDENTIALS));
 
     // A workaround for mr mode, as MapRedTask.execute resets mapred.output.committer.class
     conf.set(HiveBigQueryConfig.THIS_IS_AN_OUTPUT_JOB, "true");
@@ -204,6 +204,7 @@ public class BigQueryStorageHandler implements HiveStoragePredicateHandler, Hive
     jobDetails.setTableProperties(tableProperties);
     jobDetails.setTableId(
         BigQueryUtil.parseTableId(tableProperties.getProperty(HiveBigQueryConfig.TABLE_KEY)));
+    jobDetails.setWriteMethod(HiveBigQueryConfig.getWriteMethod(conf, tableProperties));
     Path jobDetailsFilePath =
         JobUtils.getJobDetailsFilePath(conf, tableProperties.getProperty("name"));
     JobDetails.writeJobDetailsFile(conf, jobDetailsFilePath, jobDetails);
@@ -240,6 +241,8 @@ public class BigQueryStorageHandler implements HiveStoragePredicateHandler, Hive
     secrets.put(
         CredentialsDigest.READ_DIGEST_KEY,
         CredentialsDigest.compute(conf, tableProperties, CredentialsDigest.Scope.READ));
+    secrets.put(
+        CredentialsDigest.READ_SESSION_VALUES_KEY, CredentialsDigest.encodeReadSessionValues(conf));
   }
 
   @Override

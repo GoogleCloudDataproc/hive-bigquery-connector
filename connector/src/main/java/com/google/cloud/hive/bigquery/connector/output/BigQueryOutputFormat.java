@@ -56,8 +56,7 @@ public class BigQueryOutputFormat
       JobConf jobConf, String hmsDbTableName) throws IOException {
     JobDetails jobDetails = JobDetails.readJobDetailsFile(jobConf, hmsDbTableName);
     StorageHandlerCheck.check(jobDetails.getTableProperties());
-    String writeMethod =
-        HiveBigQueryConfig.getWriteMethod(jobConf, jobDetails.getTableProperties());
+    String writeMethod = jobDetails.getValidatedWriteMethod();
     if (writeMethod.equals(HiveBigQueryConfig.WRITE_METHOD_INDIRECT)) {
       return new IndirectAvroRecordWriter(jobConf, jobDetails);
     } else {

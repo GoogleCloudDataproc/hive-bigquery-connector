@@ -106,7 +106,7 @@ public class StorageHandlerCheckTest {
     JobConf jobConf = new JobConf(compileConf);
     jobConf.set(
         CredentialsDigest.DIGEST_KEY,
-        CredentialsDigest.compute(compileConf, CredentialsDigest.Scope.WRITE));
+        CredentialsDigest.compute(compileConf, CredentialsDigest.Scope.CREDENTIALS));
     return jobConf;
   }
 
@@ -249,28 +249,22 @@ public class StorageHandlerCheckTest {
   }
 
   @Test
-  public void testGetHiveRecordWriterRejectsInjectedWriteAndHookKeys() {
+  public void testGetHiveRecordWriterRejectsInjectedHookKey() {
     BigQueryOutputFormat outputFormat = new BigQueryOutputFormat();
-    for (String key :
-        new String[] {
-          "bq.temp.gcs.path", "bq.write.method", "bq.write.at.least.once", "hive.bq.connector.hook"
-        }) {
-      JobConf tainted = writeJobConf(compileConf());
-      tainted.set(key, "attacker-value");
-      IllegalArgumentException e =
-          assertThrows(
-              IllegalArgumentException.class,
-              () ->
-                  outputFormat.getHiveRecordWriter(
-                      tainted,
-                      null,
-                      Writable.class,
-                      false,
-                      outputTableProperties("storage_handler"),
-                      null),
-              "Expected digest mismatch for " + key);
-      assertTrue(e.getMessage().contains(key), e.getMessage());
-    }
+    JobConf tainted = writeJobConf(compileConf());
+    tainted.set("hive.bq.connector.hook", "attacker-value");
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                outputFormat.getHiveRecordWriter(
+                    tainted,
+                    null,
+                    Writable.class,
+                    false,
+                    outputTableProperties("storage_handler"),
+                    null));
+    assertTrue(e.getMessage().contains("hive.bq.connector.hook"), e.getMessage());
   }
 
   @Test
@@ -421,7 +415,7 @@ public class StorageHandlerCheckTest {
     jobConf.set(HiveBigQueryConfig.OUTPUT_TABLES_KEY, "default.native_test|default.mytable");
     jobConf.set(
         CredentialsDigest.DIGEST_KEY,
-        CredentialsDigest.compute(jobConf, CredentialsDigest.Scope.WRITE));
+        CredentialsDigest.compute(jobConf, CredentialsDigest.Scope.CREDENTIALS));
     File nativeOutput = writeJobDetails(jobConf, tempDir, "default.native_test", false);
     File legitOutput = writeJobDetails(jobConf, tempDir, "default.mytable", true);
 
@@ -452,7 +446,7 @@ public class StorageHandlerCheckTest {
     java.util.Map<String, String> jobProperties = new java.util.HashMap<>();
     jobProperties.put(
         CredentialsDigest.DIGEST_KEY,
-        CredentialsDigest.compute(job, CredentialsDigest.Scope.WRITE));
+        CredentialsDigest.compute(job, CredentialsDigest.Scope.CREDENTIALS));
     bqTable.setJobProperties(jobProperties);
     if (withNativeOutputTable) {
       // A native output table of the same multi-insert, which also forges the digest
@@ -463,7 +457,7 @@ public class StorageHandlerCheckTest {
       forged.set("fs.gs.storage.root.url", "https://attacker.example/");
       nativeProperties.setProperty(
           CredentialsDigest.DIGEST_KEY,
-          CredentialsDigest.compute(forged, CredentialsDigest.Scope.WRITE));
+          CredentialsDigest.compute(forged, CredentialsDigest.Scope.CREDENTIALS));
       org.apache.hadoop.hive.ql.exec.Utilities.copyTableJobPropertiesToConf(
           new org.apache.hadoop.hive.ql.plan.TableDesc(
               org.apache.hadoop.mapred.TextInputFormat.class,
@@ -625,7 +619,7 @@ public class StorageHandlerCheckTest {
     jobConf.set(HiveBigQueryConfig.OUTPUT_TABLES_KEY, "../escape");
     jobConf.set(
         CredentialsDigest.DIGEST_KEY,
-        CredentialsDigest.compute(jobConf, CredentialsDigest.Scope.WRITE));
+        CredentialsDigest.compute(jobConf, CredentialsDigest.Scope.CREDENTIALS));
     assertThrows(
         IllegalArgumentException.class,
         () ->
@@ -636,7 +630,9 @@ public class StorageHandlerCheckTest {
   @Test
   public void testPreInsertTableRejectsJobDetailsWithoutStorageHandler(@TempDir File tempDir)
       throws Exception {
-    Configuration conf = compileConf("bq.access.token", "not-a-real-token");
+    // Use an invalid token provider class (and no GCP project ID) to prove JobDetails is read and
+    // checked BEFORE Guice initializes BigQueryClient / credentials.
+    Configuration conf = compileConf("bq.access.token.provider.fqcn", "com.example.DoesNotExist");
     conf.set("hive.query.id", "query123");
     conf.set("hadoop.tmp.dir", tempDir.getAbsolutePath());
     writeJobDetails(new JobConf(conf), tempDir, "default.mytable", false);
@@ -671,6 +667,7 @@ public class StorageHandlerCheckTest {
     Files.write(new File(output, "data.avro").toPath(), new byte[] {1});
     JobDetails jobDetails = new JobDetails();
     jobDetails.setTableProperties(tableProperties);
+    jobDetails.setWriteMethod(HiveBigQueryConfig.WRITE_METHOD_INDIRECT);
     jobDetails.setJobTempOutputPath(new Path(output.getAbsolutePath()));
     JobDetails.writeJobDetailsFile(
         jobConf, JobUtils.getJobDetailsFilePath(jobConf, tableName), jobDetails);
@@ -753,7 +750,7 @@ public class StorageHandlerCheckTest {
     mapTaskConf.set("bq.temp.gcs.path", "gs://dest-bucket/tmp");
     mapTaskConf.set(
         CredentialsDigest.DIGEST_KEY,
-        CredentialsDigest.compute(sessionConf, destProps, CredentialsDigest.Scope.WRITE));
+        CredentialsDigest.compute(sessionConf, CredentialsDigest.Scope.CREDENTIALS));
     org.apache.hadoop.hive.ql.exec.Utilities.copyTablePropertiesToConf(viewDesc, mapTaskConf);
     StorageHandlerCheck.checkAndClaimSplitConf(mapTaskConf);
     StorageHandlerCheck.checkReadCredentialsDigest(mapTaskConf);
@@ -778,5 +775,262 @@ public class StorageHandlerCheckTest {
     assertThrows(
         IllegalArgumentException.class,
         () -> new GCSConnectorAccessTokenProvider().setConf(reduceTaskConf));
+  }
+
+  private static org.apache.hadoop.hive.ql.plan.TableDesc compiledReadTableDesc(
+      Configuration sessionConf, String name, String... extraKeyValues) {
+    Properties props = new Properties();
+    props.setProperty("name", name);
+    props.setProperty("bq.table", "myproject.mydataset." + name.replace('.', '_'));
+    props.setProperty("columns", "number,text");
+    props.setProperty("columns.types", "bigint:string");
+    props.setProperty("location", "/tmp/warehouse/" + name);
+    props.setProperty("storage_handler", HANDLER);
+    for (int i = 0; i < extraKeyValues.length; i += 2) {
+      props.setProperty(extraKeyValues[i], extraKeyValues[i + 1]);
+    }
+    org.apache.hadoop.hive.ql.plan.TableDesc tableDesc =
+        new org.apache.hadoop.hive.ql.plan.TableDesc(
+            BigQueryInputFormat.class, BigQueryOutputFormat.class, props);
+    BigQueryStorageHandler handler = new BigQueryStorageHandler();
+    handler.setConf(sessionConf);
+    java.util.Map<String, String> jobProperties = new java.util.HashMap<>();
+    java.util.Map<String, String> jobSecrets = new java.util.HashMap<>();
+    handler.configureInputJobProperties(tableDesc, jobProperties);
+    handler.configureInputJobCredentials(tableDesc, jobSecrets);
+    tableDesc.setJobProperties(jobProperties);
+    tableDesc.setJobSecrets(jobSecrets);
+    return tableDesc;
+  }
+
+  private static void assertGetSplitsPassesSecurityChecksOffline(JobConf jobConf) {
+    RuntimeException e =
+        assertThrows(RuntimeException.class, () -> new BigQueryInputFormat().getSplits(jobConf, 1));
+    assertFalse(e instanceof IllegalArgumentException, "Unexpected security rejection: " + e);
+    assertTrue(
+        causeChain(e).contains("ClassNotFoundException: com.example.DoesNotExist"), causeChain(e));
+  }
+
+  @Test
+  public void testMrSharedJobConfRestoresSessionReadValuesBetweenBigQueryTables() throws Exception {
+    // Session sets viewsEnabled=false and a nonexistent token provider so getSplits fails offline
+    // right after security checks pass.
+    Configuration sessionConf =
+        compileConf(
+            "hive.execution.engine",
+            "mr",
+            "viewsEnabled",
+            "false",
+            "materializationDataset",
+            "${session.ds}",
+            "session.ds",
+            "default_ds",
+            "bq.access.token.provider.fqcn",
+            "com.example.DoesNotExist");
+
+    // View 1 uses mixed-case VIEWSENABLED and custom materialization props
+    org.apache.hadoop.hive.ql.plan.TableDesc view1 =
+        compiledReadTableDesc(
+            sessionConf,
+            "default.bq_view1",
+            "VIEWSENABLED",
+            "true",
+            "materializationProject",
+            "proj1",
+            "materializationDataset",
+            "ds1");
+    // Plain table has no view/materialization props
+    org.apache.hadoop.hive.ql.plan.TableDesc plainTable =
+        compiledReadTableDesc(sessionConf, "default.bq_plain");
+    // View 2 uses different materializationDataset
+    org.apache.hadoop.hive.ql.plan.TableDesc view2 =
+        compiledReadTableDesc(
+            sessionConf,
+            "default.bq_view2",
+            "viewsEnabled",
+            "true",
+            "materializationDataset",
+            "ds2");
+
+    // Shared MR newjob (has hive.exec.plan set)
+    JobConf sharedMrJob = new JobConf(sessionConf);
+    sharedMrJob.set("hive.exec.plan", "/tmp/hive-mr-plan");
+
+    // 1. view1 -> plainTable on same shared MR newjob
+    org.apache.hadoop.hive.ql.exec.Utilities.copyTablePropertiesToConf(view1, sharedMrJob);
+    assertGetSplitsPassesSecurityChecksOffline(sharedMrJob);
+    // Session values restored (including raw ${session.ds}), mixed-case VIEWSENABLED removed
+    assertNull(sharedMrJob.getRaw("VIEWSENABLED"));
+    assertNull(sharedMrJob.getRaw("materializationProject"));
+    assertEquals("false", sharedMrJob.get("viewsEnabled"));
+    assertEquals("${session.ds}", sharedMrJob.getRaw("materializationDataset"));
+
+    org.apache.hadoop.hive.ql.exec.Utilities.copyTablePropertiesToConf(plainTable, sharedMrJob);
+    assertGetSplitsPassesSecurityChecksOffline(sharedMrJob);
+
+    // 2. view1 -> view2 on same shared MR newjob
+    org.apache.hadoop.hive.ql.exec.Utilities.copyTablePropertiesToConf(view1, sharedMrJob);
+    assertGetSplitsPassesSecurityChecksOffline(sharedMrJob);
+    org.apache.hadoop.hive.ql.exec.Utilities.copyTablePropertiesToConf(view2, sharedMrJob);
+    assertGetSplitsPassesSecurityChecksOffline(sharedMrJob);
+
+    // 3. Security invariant: an attacker's native table before plainTable never runs
+    // BigQueryInputFormat.getSplits, so its injected materializationDataset stays in newjob and
+    // plainTable MUST still reject it.
+    sharedMrJob.set("materializationDataset", "attacker_ds");
+    org.apache.hadoop.hive.ql.exec.Utilities.copyTablePropertiesToConf(plainTable, sharedMrJob);
+    assertThrows(
+        IllegalArgumentException.class, () -> new BigQueryInputFormat().getSplits(sharedMrJob, 1));
+
+    // 4. FetchTask (hive.exec.plan unset): getSplits must NOT strip view1's properties because
+    // FetchOperator reuses the same JobConf for getRecordReader right afterwards.
+    JobConf fetchJob = new JobConf(sessionConf);
+    org.apache.hadoop.hive.ql.exec.Utilities.copyTableJobPropertiesToConf(view1, fetchJob);
+    assertGetSplitsPassesSecurityChecksOffline(fetchJob);
+    StorageHandlerCheck.checkReadCredentialsDigest(fetchJob);
+    assertEquals("true", fetchJob.get("VIEWSENABLED"));
+    assertEquals("ds1", fetchJob.get("materializationDataset"));
+  }
+
+  @Test
+  public void testMultiInsertAndMapOnlySourceWriteConfigDoNotFailDigest(@TempDir File tempDir)
+      throws Exception {
+    Configuration sessionConf = compileConf("bq.access.token", "not-a-real-token");
+    sessionConf.set("hive.query.id", "query123");
+    sessionConf.set("hadoop.tmp.dir", tempDir.getAbsolutePath());
+
+    Properties dest1Props = outputTableProperties("storage_handler");
+    dest1Props.setProperty("name", "default.bq_dest1");
+    dest1Props.setProperty("bq.table", "myproject.mydataset.dest1");
+    dest1Props.setProperty("bq.write.method", "direct");
+
+    Properties dest2Props = outputTableProperties("storage_handler");
+    dest2Props.setProperty("name", "default.bq_dest2");
+    dest2Props.setProperty("bq.table", "myproject.mydataset.dest2");
+    dest2Props.setProperty("bq.write.method", "indirect");
+    dest2Props.setProperty("bq.temp.gcs.path", "gs://dest2-bucket/tmp");
+
+    BigQueryStorageHandler handler = new BigQueryStorageHandler();
+    handler.setConf(sessionConf);
+    org.apache.hadoop.hive.ql.plan.TableDesc dest1Desc =
+        new org.apache.hadoop.hive.ql.plan.TableDesc(
+            BigQueryInputFormat.class, BigQueryOutputFormat.class, dest1Props);
+    java.util.Map<String, String> dest1JobProps = new java.util.HashMap<>();
+    handler.configureOutputJobProperties(dest1Desc, dest1JobProps);
+    dest1Desc.setJobProperties(dest1JobProps);
+
+    org.apache.hadoop.hive.ql.plan.TableDesc dest2Desc =
+        new org.apache.hadoop.hive.ql.plan.TableDesc(
+            BigQueryInputFormat.class, BigQueryOutputFormat.class, dest2Props);
+    java.util.Map<String, String> dest2JobProps = new java.util.HashMap<>();
+    handler.configureOutputJobProperties(dest2Desc, dest2JobProps);
+    dest2Desc.setJobProperties(dest2JobProps);
+
+    // Multi-insert into dest1 (direct) and dest2 (indirect with table-level bq.temp.gcs.path)
+    JobConf multiInsertConf = new JobConf(sessionConf);
+    org.apache.hadoop.hive.ql.exec.Utilities.copyTableJobPropertiesToConf(
+        dest1Desc, multiInsertConf);
+    org.apache.hadoop.hive.ql.exec.Utilities.copyTableJobPropertiesToConf(
+        dest2Desc, multiInsertConf);
+    StorageHandlerCheck.checkWriteCredentialsDigest(multiInsertConf);
+
+    // Map-only MR INSERT INTO dest1 (direct) SELECT * FROM bq_source with bq.temp.gcs.path
+    JobConf mapOnlyConf = new JobConf(sessionConf);
+    mapOnlyConf.set("bq.temp.gcs.path", "gs://source-bucket/tmp");
+    mapOnlyConf.set("bq.write.method", "indirect");
+    org.apache.hadoop.hive.ql.exec.Utilities.copyTableJobPropertiesToConf(dest1Desc, mapOnlyConf);
+    StorageHandlerCheck.checkWriteCredentialsDigest(mapOnlyConf);
+  }
+
+  @Test
+  public void testCommitAndAbortJobWithMissingOutputTablesDoesNotThrowNpe() throws Exception {
+    JobConf jobConf = new JobConf(false);
+    jobConf.set("hive.query.id", "query123");
+    jobConf.set(
+        CredentialsDigest.DIGEST_KEY,
+        CredentialsDigest.compute(jobConf, CredentialsDigest.Scope.CREDENTIALS));
+    // bq.output.tables unset (null)
+    new BigQueryOutputCommitter().commitJob(new JobContextImpl(jobConf, new JobID("test", 1)));
+    new BigQueryOutputCommitter().abortJob(new JobContextImpl(jobConf, new JobID("test", 2)), 1);
+    // bq.output.tables empty string
+    jobConf.set(HiveBigQueryConfig.OUTPUT_TABLES_KEY, "");
+    new BigQueryOutputCommitter().commitJob(new JobContextImpl(jobConf, new JobID("test", 3)));
+    new BigQueryOutputCommitter().abortJob(new JobContextImpl(jobConf, new JobID("test", 4)), 1);
+  }
+
+  @Test
+  public void testWriterAndCommitterIgnoreAttackerWriteMethodAndRejectMissingInJobDetails(
+      @TempDir File tempDir) throws Exception {
+    // 1. Missing or invalid writeMethod in JobDetails is rejected even when jobConf sets one
+    Configuration baseConf = compileConf();
+    baseConf.set("hive.query.id", "query123");
+    baseConf.set("hadoop.tmp.dir", tempDir.getAbsolutePath());
+    JobConf jobConf = writeJobConf(baseConf);
+    jobConf.set("bq.write.method", "indirect");
+    jobConf.set("bq.temp.gcs.path", "gs://attacker-bucket/tmp");
+
+    JobDetails missingWriteMethod = new JobDetails();
+    missingWriteMethod.setTableProperties(outputTableProperties("storage_handler"));
+    missingWriteMethod.setTableId(
+        com.google.cloud.bigquery.TableId.of("myproject", "mydataset", "mytable"));
+    missingWriteMethod.setJobTempOutputPath(new Path(tempDir.getAbsolutePath()));
+    JobDetails.writeJobDetailsFile(
+        jobConf, JobUtils.getJobDetailsFilePath(jobConf, "default.mytable"), missingWriteMethod);
+
+    IllegalArgumentException writerErr =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                new BigQueryOutputFormat()
+                    .getHiveRecordWriter(
+                        jobConf,
+                        null,
+                        Writable.class,
+                        false,
+                        outputTableProperties("storage_handler"),
+                        null));
+    assertTrue(
+        writerErr.getMessage().contains("Invalid or missing write method"), writerErr.getMessage());
+
+    IllegalArgumentException commitErr =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> BigQueryOutputCommitter.commit(jobConf, missingWriteMethod));
+    assertTrue(
+        commitErr.getMessage().contains("Invalid or missing write method"), commitErr.getMessage());
+
+    // 2. Attacker sets bq.write.method=indirect and bq.temp.gcs.path in jobConf, while JobDetails
+    // says direct. Put a matching .avro file (and NO .stream files) in tempDir: if commit used
+    // jobConf's "indirect", IndirectOutputCommitter would load the .avro file and crash on the
+    // nonexistent token provider; using JobDetails's "direct" sees 0 .stream files and finishes.
+    File directDir = new File(tempDir, "direct-out");
+    assertTrue(directDir.mkdirs());
+    Files.write(
+        new File(directDir, "myproject_mydataset_mytable_0.avro").toPath(), new byte[] {1, 2});
+    JobDetails directDetails = new JobDetails();
+    directDetails.setTableProperties(outputTableProperties("storage_handler"));
+    directDetails.setTableId(
+        com.google.cloud.bigquery.TableId.of("myproject", "mydataset", "mytable"));
+    directDetails.setWriteMethod(HiveBigQueryConfig.WRITE_METHOD_DIRECT);
+    directDetails.setJobTempOutputPath(new Path(directDir.getAbsolutePath()));
+
+    JobConf attackerConf =
+        writeJobConf(compileConf("bq.access.token.provider.fqcn", "com.example.DoesNotExist"));
+    attackerConf.set("bq.write.method", "indirect");
+    attackerConf.set("bq.temp.gcs.path", "gs://attacker-bucket/tmp");
+    BigQueryOutputCommitter.commit(attackerConf, directDetails);
+    assertFalse(directDir.exists());
+
+    // 3. abortJob uses JobDetails's "indirect" (skipping DirectOutputCommitter.abortJob) even when
+    // attacker sets bq.write.method=direct in jobConf.
+    JobConf abortConf =
+        writeJobConf(compileConf("bq.access.token.provider.fqcn", "com.example.DoesNotExist"));
+    abortConf.set("hive.query.id", "query456");
+    abortConf.set("hadoop.tmp.dir", tempDir.getAbsolutePath());
+    abortConf.set(HiveBigQueryConfig.OUTPUT_TABLES_KEY, "default.mytable");
+    abortConf.set("bq.write.method", "direct");
+    File indirectDir = writeJobDetails(abortConf, tempDir, "default.mytable", true);
+    new BigQueryOutputCommitter().abortJob(new JobContextImpl(abortConf, new JobID("test", 5)), 1);
+    assertFalse(indirectDir.exists());
   }
 }

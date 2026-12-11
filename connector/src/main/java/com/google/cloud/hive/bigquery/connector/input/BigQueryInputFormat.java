@@ -20,8 +20,10 @@ import com.google.cloud.hive.bigquery.connector.StorageHandlerCheck;
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConfig;
 import com.google.cloud.hive.bigquery.connector.input.arrow.ArrowRecordReader;
 import com.google.cloud.hive.bigquery.connector.input.avro.AvroRecordReader;
+import com.google.cloud.hive.bigquery.connector.utils.hive.HiveUtils;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.Path;
+import org.apache.hadoop.hive.conf.HiveConf;
 import org.apache.hadoop.hive.ql.io.CombineHiveInputFormat;
 import org.apache.hadoop.io.NullWritable;
 import org.apache.hadoop.io.ObjectWritable;
@@ -44,7 +46,19 @@ public class BigQueryInputFormat
   public InputSplit[] getSplits(JobConf jobConf, int numSplits) {
     // Must run before anything builds credentials from the job configuration.
     StorageHandlerCheck.checkAndClaimSplitConf(jobConf);
-    return BigQueryInputSplit.createSplitsFromBigQueryReadStreams(jobConf, numSplits);
+    String engine = HiveConf.getVar(jobConf, HiveConf.ConfVars.HIVE_EXECUTION_ENGINE);
+    boolean isMrJob = "mr".equalsIgnoreCase(engine) && HiveUtils.isMRJob(jobConf);
+    try {
+      return BigQueryInputSplit.createSplitsFromBigQueryReadStreams(jobConf, numSplits);
+    } finally {
+      if (isMrJob) {
+        // Restore READ-only session values on MapReduce's shared newjob so this table's
+        // viewsEnabled/materialization* properties don't leak into the next BigQuery table in the
+        // same map work. Never mutate FetchOperator's JobConf (where isMrJob is false), because
+        // FetchOperator reuses it for getRecordReader afterwards.
+        StorageHandlerCheck.restoreMrReadSessionValues(jobConf);
+      }
+    }
   }
 
   @Override

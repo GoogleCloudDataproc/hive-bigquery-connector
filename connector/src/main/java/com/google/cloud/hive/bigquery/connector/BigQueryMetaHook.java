@@ -328,6 +328,7 @@ public class BigQueryMetaHook extends DefaultHiveMetaHook {
         JobDetails jobDetails = JobDetails.readJobDetailsFile(conf, hmsDbTableName);
         StorageHandlerCheck.check(jobDetails.getTableProperties());
         jobDetails.setBigquerySchema(tableSchema);
+        jobDetails.setWriteMethod(opts.getWriteMethod());
 
         if (opts.getWriteMethod().equals(HiveBigQueryConfig.WRITE_METHOD_INDIRECT)) {
           configJobDetailsForIndirectWrite(opts, jobDetails, tableSchema, injector);
@@ -381,14 +382,7 @@ public class BigQueryMetaHook extends DefaultHiveMetaHook {
   /** Called before insert query. */
   @Override
   public void preInsertTable(Table table, boolean overwrite) throws MetaException {
-    Map<String, String> tableParameters = table.getParameters();
-    Injector injector =
-        Guice.createInjector(
-            new BigQueryClientModule(), new HiveBigQueryConnectorModule(conf, tableParameters));
-    BigQueryClient bqClient = injector.getInstance(BigQueryClient.class);
-    HiveBigQueryConfig opts = injector.getInstance(HiveBigQueryConfig.class);
-
-    // Load the job details file from HDFS
+    // Load and validate the job details file from HDFS before initializing credentials/clients.
     JobDetails jobDetails;
     String hmsDbTableName = HiveUtils.getDbTableName(table);
     Path jobDetailsFilePath = JobUtils.getJobDetailsFilePath(conf, hmsDbTableName);
@@ -398,6 +392,13 @@ public class BigQueryMetaHook extends DefaultHiveMetaHook {
       throw new RuntimeException(e);
     }
     StorageHandlerCheck.check(jobDetails.getTableProperties());
+
+    Map<String, String> tableParameters = table.getParameters();
+    Injector injector =
+        Guice.createInjector(
+            new BigQueryClientModule(), new HiveBigQueryConnectorModule(conf, tableParameters));
+    BigQueryClient bqClient = injector.getInstance(BigQueryClient.class);
+    HiveBigQueryConfig opts = injector.getInstance(HiveBigQueryConfig.class);
 
     TableId destTableId =
         BigQueryUtil.parseTableId(tableParameters.get(HiveBigQueryConfig.TABLE_KEY));
@@ -412,6 +413,7 @@ public class BigQueryMetaHook extends DefaultHiveMetaHook {
     }
     jobDetails.setOverwrite(overwrite);
     jobDetails.setBigquerySchema(bigQuerySchema);
+    jobDetails.setWriteMethod(opts.getWriteMethod());
 
     if (opts.getWriteMethod().equals(HiveBigQueryConfig.WRITE_METHOD_DIRECT)) {
       // Special case: 'INSERT OVERWRITE' operation while using the 'direct'

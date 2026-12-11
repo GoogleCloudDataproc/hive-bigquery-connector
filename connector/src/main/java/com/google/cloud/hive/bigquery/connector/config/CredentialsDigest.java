@@ -20,6 +20,9 @@ import com.google.common.collect.ImmutableSet;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
@@ -27,7 +30,6 @@ import java.util.SortedMap;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.regex.Pattern;
-import org.apache.commons.lang3.StringEscapeUtils;
 import org.apache.hadoop.conf.Configuration;
 
 /**
@@ -58,24 +60,20 @@ public final class CredentialsDigest {
    * <ul>
    *   <li>{@link #CREDENTIALS}: cluster-only credential, impersonation, work-dir, GCS connector,
    *       filesystem implementation, and connector hook settings (never allowed as table
-   *       properties).
+   *       properties). Used for writes, committers, and read-side GCS access token provider tasks.
    *   <li>{@link #READ}: {@link #CREDENTIALS} plus view/materialization settings (which may come
    *       from the BigQuery table being read, but not from another table).
-   *   <li>{@link #WRITE}: {@link #CREDENTIALS} plus staging/write settings (which may come from the
-   *       BigQuery table being written, but not from another table).
    * </ul>
    */
   public enum Scope {
     CREDENTIALS,
-    READ,
-    WRITE
+    READ
   }
 
   /**
-   * Digest of the covered settings. For reads this is a job secret covering {@link
-   * Scope#CREDENTIALS} (used by the GCS access token provider on read-side tasks, including reduce
-   * tasks that don't carry the input table's view properties); for writes this is a job property
-   * covering {@link Scope#WRITE}.
+   * Digest of the {@link Scope#CREDENTIALS} settings. For reads this is a job secret (used by the
+   * GCS access token provider on read-side tasks, including reduce tasks that don't carry the input
+   * table's view properties); for writes this is a job property.
    */
   public static final String DIGEST_KEY = "bq.connector.credentials.digest";
 
@@ -84,6 +82,15 @@ public final class CredentialsDigest {
    * settings for the BigQuery table being read).
    */
   public static final String READ_DIGEST_KEY = "bq.connector.read.digest";
+
+  /**
+   * Job secret holding the pre-overlay HS2 session entries for {@link #READ_ONLY_COVERED_KEYS},
+   * allowing {@link com.google.cloud.hive.bigquery.connector.input.BigQueryInputFormat#getSplits}
+   * to restore MapReduce's shared {@code JobConf} between tables in the same map work.
+   */
+  public static final String READ_SESSION_VALUES_KEY = "bq.connector.read.session.values";
+
+  private static final String READ_SESSION_VALUES_PREFIX = "v1;";
 
   /** Job secret that proves the storage handler was called for the table being read. */
   public static final String SPLIT_CLAIM_KEY = "bq.connector.split.claim";
@@ -118,13 +125,6 @@ public final class CredentialsDigest {
           "materializationexpirationtimeinminutes");
 
   /**
-   * Write-only staging and write-mode settings, matched case-insensitively. Allowed on the BigQuery
-   * table being written, but another table must not inject them.
-   */
-  static final ImmutableSet<String> WRITE_ONLY_COVERED_KEYS =
-      ImmutableSet.of("bq.temp.gcs.path", "bq.write.method", "bq.write.at.least.once");
-
-  /**
    * File system implementation classes, for example fs.gs.impl (but not fs.gs.impl.disable.cache).
    */
   private static final Pattern FS_IMPL_KEY =
@@ -142,6 +142,10 @@ public final class CredentialsDigest {
 
   private CredentialsDigest() {}
 
+  static boolean isReadOnlyCoveredKey(String key) {
+    return key != null && READ_ONLY_COVERED_KEYS.contains(key.trim().toLowerCase(Locale.ROOT));
+  }
+
   static boolean isCovered(String key, Scope scope) {
     if (key == null) {
       return false;
@@ -156,15 +160,92 @@ public final class CredentialsDigest {
     if (scope == Scope.READ && READ_ONLY_COVERED_KEYS.contains(lowerKey)) {
       return true;
     }
-    if (scope == Scope.WRITE && WRITE_ONLY_COVERED_KEYS.contains(lowerKey)) {
-      return true;
-    }
     for (String prefix : COVERED_PREFIXES) {
       if (lowerKey.startsWith(prefix)) {
         return true;
       }
     }
     return false;
+  }
+
+  /**
+   * Encodes all entries in {@code conf} whose normalized name is in {@link #READ_ONLY_COVERED_KEYS}
+   * using their exact raw keys and raw (unsubstituted) values. Always returns a non-empty string
+   * (prefixed with {@code "v1;"}) so an empty snapshot can be distinguished from an absent secret.
+   */
+  public static String encodeReadSessionValues(Configuration conf) {
+    SortedMap<String, String> sessionValues = new TreeMap<>();
+    for (Map.Entry<String, String> entry : conf) {
+      String key = entry.getKey();
+      if (isReadOnlyCoveredKey(key)) {
+        String raw = conf.getRaw(key);
+        if (raw != null) {
+          sessionValues.put(key, raw);
+        }
+      }
+    }
+    StringBuilder sb = new StringBuilder(READ_SESSION_VALUES_PREFIX);
+    for (Map.Entry<String, String> entry : sessionValues.entrySet()) {
+      sb.append(entry.getKey().length()).append(':').append(entry.getKey());
+      sb.append(entry.getValue().length()).append(':').append(entry.getValue());
+    }
+    return sb.toString();
+  }
+
+  static Map<String, String> decodeReadSessionValues(String encoded) {
+    if (encoded == null || !encoded.startsWith(READ_SESSION_VALUES_PREFIX)) {
+      throw new IllegalArgumentException("Malformed read session values snapshot");
+    }
+    Map<String, String> values = new LinkedHashMap<>();
+    int pos = READ_SESSION_VALUES_PREFIX.length();
+    while (pos < encoded.length()) {
+      int kColon = encoded.indexOf(':', pos);
+      if (kColon < 0) {
+        throw new IllegalArgumentException("Malformed read session values snapshot");
+      }
+      int kLen = Integer.parseInt(encoded.substring(pos, kColon));
+      int kStart = kColon + 1;
+      int kEnd = kStart + kLen;
+      if (kLen < 0 || kEnd > encoded.length()) {
+        throw new IllegalArgumentException("Malformed read session values snapshot");
+      }
+      String key = encoded.substring(kStart, kEnd);
+      pos = kEnd;
+      int vColon = encoded.indexOf(':', pos);
+      if (vColon < 0) {
+        throw new IllegalArgumentException("Malformed read session values snapshot");
+      }
+      int vLen = Integer.parseInt(encoded.substring(pos, vColon));
+      int vStart = vColon + 1;
+      int vEnd = vStart + vLen;
+      if (vLen < 0 || vEnd > encoded.length()) {
+        throw new IllegalArgumentException("Malformed read session values snapshot");
+      }
+      String val = encoded.substring(vStart, vEnd);
+      values.put(key, val);
+      pos = vEnd;
+    }
+    return values;
+  }
+
+  /**
+   * Unsets every key in {@code jobConf} matching {@link #READ_ONLY_COVERED_KEYS} (in any casing)
+   * and restores the exact raw entries from {@code encodedSnapshot}.
+   */
+  public static void restoreReadSessionValues(Configuration jobConf, String encodedSnapshot) {
+    Map<String, String> sessionValues = decodeReadSessionValues(encodedSnapshot);
+    List<String> keysToUnset = new ArrayList<>();
+    for (Map.Entry<String, String> entry : jobConf) {
+      if (isReadOnlyCoveredKey(entry.getKey())) {
+        keysToUnset.add(entry.getKey());
+      }
+    }
+    for (String key : keysToUnset) {
+      jobConf.unset(key);
+    }
+    for (Map.Entry<String, String> entry : sessionValues.entrySet()) {
+      jobConf.set(entry.getKey(), entry.getValue());
+    }
   }
 
   /**
@@ -226,14 +307,10 @@ public final class CredentialsDigest {
    * table's own covered, non-denied properties for {@code scope}.
    *
    * <p>Only covered, non-denied keys are overlaid (never arbitrary table properties) so a table
-   * cannot alter {@code ${...}} variable expansion inside covered cluster settings.
-   *
-   * <p>For {@link Scope#READ}, overlaid properties override session values (matching {@link
-   * #pinReadTableProperties}). For {@link Scope#WRITE}, overlaid properties are fill-only with Java
-   * string escaping (matching Hive's {@code Utilities.copyTableJobPropertiesToConf}, where session
-   * values win).
+   * cannot alter {@code ${...}} variable expansion inside covered cluster settings. For {@link
+   * Scope#READ}, overlaid properties override session values (matching {@link
+   * #pinReadTableProperties}). For {@link Scope#CREDENTIALS}, table properties are never overlaid.
    */
-  @SuppressWarnings("deprecation")
   public static String compute(Configuration conf, Properties tableProperties, Scope scope) {
     if (tableProperties == null || tableProperties.isEmpty() || scope == Scope.CREDENTIALS) {
       return compute(conf, scope);
@@ -247,15 +324,10 @@ public final class CredentialsDigest {
       if (value == null) {
         continue;
       }
-      String trimmedKey = key.trim();
       if (effective == null) {
         effective = new Configuration(conf);
       }
-      if (scope == Scope.READ) {
-        effective.set(trimmedKey, value);
-      } else if (effective.get(trimmedKey) == null) {
-        effective.set(trimmedKey, StringEscapeUtils.escapeJava(value));
-      }
+      effective.set(key.trim(), value);
     }
     return compute(effective == null ? conf : effective, scope);
   }

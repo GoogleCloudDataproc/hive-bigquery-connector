@@ -524,7 +524,7 @@ public class TablePropertiesSecurityIntegrationTests extends IntegrationTestsBas
     String forgedDigest =
         com.google.cloud.hive.bigquery.connector.config.CredentialsDigest.compute(
             forgedConf,
-            com.google.cloud.hive.bigquery.connector.config.CredentialsDigest.Scope.WRITE);
+            com.google.cloud.hive.bigquery.connector.config.CredentialsDigest.Scope.CREDENTIALS);
     runHiveQuery(
         String.join(
             "\n",
@@ -629,7 +629,7 @@ public class TablePropertiesSecurityIntegrationTests extends IntegrationTestsBas
     String forgedDigest =
         com.google.cloud.hive.bigquery.connector.config.CredentialsDigest.compute(
             forgedConf,
-            com.google.cloud.hive.bigquery.connector.config.CredentialsDigest.Scope.WRITE);
+            com.google.cloud.hive.bigquery.connector.config.CredentialsDigest.Scope.CREDENTIALS);
     createNativeTable(
         "com.google.cloud.hive.bigquery.connector.input.BigQueryInputFormat",
         "com.google.cloud.hive.bigquery.connector.output.BigQueryOutputFormat",
@@ -835,8 +835,9 @@ public class TablePropertiesSecurityIntegrationTests extends IntegrationTestsBas
   }
 
   /**
-   * Another table in the query must not inject write-mode or connector hook properties into a
-   * BigQuery write.
+   * Another table in the query must not inject connector hook properties (rejected by digest) or
+   * divert the write method / temp GCS path (ignored because writers and committers use the
+   * HiveServer2-resolved values in JobDetails).
    */
   @ParameterizedTest
   @MethodSource(EXECUTION_ENGINE)
@@ -850,27 +851,39 @@ public class TablePropertiesSecurityIntegrationTests extends IntegrationTestsBas
             + " SELECT number, text FROM "
             + TEXT_TABLE_NAME
             + " WHERE number > 0";
-    String[][] taintingSets = {
-      {"bq.write.method", "indirect", "bq.write.at.least.once", "true"},
-      {"hive.bq.connector.injected.hook", "true"}
-    };
-    long expectedRows = 0;
-    for (String[] tainting : taintingSets) {
-      createTaintingTextTable(tainting);
-      if (engine.equals("mr")) {
-        assertQueryFails(insert, CREDENTIALS_CHANGED);
-      } else {
-        runHiveQuery(insert);
-        expectedRows++;
-      }
-      assertEquals(
-          expectedRows,
-          runBqQuery("SELECT COUNT(*) FROM `${dataset}." + TEST_TABLE_NAME + "`")
-              .getValues()
-              .iterator()
-              .next()
-              .get(0)
-              .getLongValue());
+
+    // Write-mode and temp GCS path from another table are ignored: the direct write still succeeds
+    // without touching the nonexistent GCS bucket.
+    createTaintingTextTable(
+        new String[] {
+          "bq.write.method", "indirect", "bq.temp.gcs.path", "gs://nonexistent-attacker-bucket/tmp"
+        });
+    runHiveQuery(insert);
+    long expectedRows = 1;
+    assertEquals(
+        expectedRows,
+        runBqQuery("SELECT COUNT(*) FROM `${dataset}." + TEST_TABLE_NAME + "`")
+            .getValues()
+            .iterator()
+            .next()
+            .get(0)
+            .getLongValue());
+
+    // Connector hook keys are still covered by the digest and fail on MR.
+    createTaintingTextTable(new String[] {"hive.bq.connector.injected.hook", "true"});
+    if (engine.equals("mr")) {
+      assertQueryFails(insert, CREDENTIALS_CHANGED);
+    } else {
+      runHiveQuery(insert);
+      expectedRows++;
     }
+    assertEquals(
+        expectedRows,
+        runBqQuery("SELECT COUNT(*) FROM `${dataset}." + TEST_TABLE_NAME + "`")
+            .getValues()
+            .iterator()
+            .next()
+            .get(0)
+            .getLongValue());
   }
 }

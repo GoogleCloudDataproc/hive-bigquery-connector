@@ -20,10 +20,12 @@
   `BigQueryInputSplit`. Because HIVE-27115 makes `hive.io.file.readcolumn.names` unreliable across
   multi-table MapReduce map works, MapReduce jobs now select all columns of the BigQuery table
   (fetch tasks and Tez still prune columns).
-* Security fix: extend the compile-time configuration digest to cover `hive.bq.connector.*`, view
-  materialization keys on reads, and write/staging keys on writes (while still allowing those keys
-  on the BigQuery table itself), validate query IDs, table names, and work-directory paths against
-  path traversal, and check `StorageHandlerCheck` everywhere `JobDetails` is loaded.
+* Security fix: extend the compile-time configuration digest to cover `hive.bq.connector.*` and
+  view materialization keys on reads (while still allowing those keys on the BigQuery table being
+  read), persist the HiveServer2-resolved write method in `JobDetails` so writers and committers
+  ignore write-mode/staging keys from other tables, validate query IDs, table names, and
+  work-directory paths against path traversal, and check `StorageHandlerCheck` everywhere
+  `JobDetails` is loaded.
 * Fix Kerberos MapReduce tasks that read BigQuery and write to GCS when
   `mapreduce.job.credentials.binary` differs from the task's `HADOOP_TOKEN_FILE_LOCATION`.
 * The connector no longer sets the GCS connector's `fs.gs.auth.*` properties on the HiveServer2

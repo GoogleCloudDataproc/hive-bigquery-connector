@@ -25,6 +25,7 @@ import com.google.cloud.hive.bigquery.connector.utils.JobUtils;
 import com.google.cloud.hive.bigquery.connector.utils.JobUtils.CleanMessage;
 import com.google.common.collect.Sets;
 import java.io.IOException;
+import java.util.Collections;
 import java.util.Set;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.mapred.JobConf;
@@ -40,16 +41,15 @@ public class BigQueryOutputCommitter extends OutputCommitter {
   public static void commit(Configuration trustedConf, JobDetails jobDetails) throws IOException {
     // The job details' table properties come from the output table's descriptor.
     StorageHandlerCheck.check(jobDetails.getTableProperties());
+    String writeMethod = jobDetails.getValidatedWriteMethod();
     // The committer runs with HiveServer2's configuration (Tez), or with the MapReduce job's
     // configuration after commitJob or abortJob checked its write digest (Hadoop's output spec
     // check copies every output table's properties into it), so it's safe to let the GCS
     // connector use the connector's credentials here (for example, to list and delete the
     // indirect write method's temporary files).
     Configuration conf = StorageHandlerCheck.trustedGcsConf(trustedConf);
-    HiveBigQueryConfig opts = HiveBigQueryConfig.from(conf, jobDetails.getTableProperties());
-    String writeMethod = opts.getWriteMethod();
     // Pick the appropriate OutputCommitter (direct or indirect) based on the
-    // configured write method
+    // write method resolved on HiveServer2.
     try {
       if (writeMethod.equals(HiveBigQueryConfig.WRITE_METHOD_INDIRECT)) {
         IndirectOutputCommitter.commitJob(conf, jobDetails);
@@ -123,14 +123,14 @@ public class BigQueryOutputCommitter extends OutputCommitter {
         LOG.warn("JobDetails not found or invalid for table {}, skip it", hmsDbTableName);
         continue;
       }
+      String writeMethod;
       try {
         StorageHandlerCheck.check(jobDetails.getTableProperties());
+        writeMethod = jobDetails.getValidatedWriteMethod();
       } catch (IllegalArgumentException e) {
         LOG.warn("Not aborting table {}: {}", hmsDbTableName, e.getMessage());
         continue;
       }
-      HiveBigQueryConfig opts = HiveBigQueryConfig.from(jobConf, jobDetails.getTableProperties());
-      String writeMethod = opts.getWriteMethod();
       if (writeMethod.equals(HiveBigQueryConfig.WRITE_METHOD_DIRECT)) {
         DirectOutputCommitter.abortJob(jobConf, jobDetails);
       }
@@ -165,8 +165,11 @@ public class BigQueryOutputCommitter extends OutputCommitter {
     // Do nothing
   }
 
-  private Set<String> getOutputTables(JobConf jobConf) {
+  static Set<String> getOutputTables(Configuration jobConf) {
     String outputTables = jobConf.get(HiveBigQueryConfig.OUTPUT_TABLES_KEY);
+    if (outputTables == null || outputTables.isEmpty()) {
+      return Collections.emptySet();
+    }
     return Sets.newHashSet(HiveBigQueryConfig.TABLE_NAME_SPLITTER.split(outputTables));
   }
 }

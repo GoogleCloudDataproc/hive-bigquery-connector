@@ -126,7 +126,9 @@ public class BigQueryStorageHandlerTest {
             CredentialsDigest.compute(handler.getConf(), CredentialsDigest.Scope.CREDENTIALS),
             "bq.connector.read.digest",
             CredentialsDigest.compute(
-                handler.getConf(), tableDesc.getProperties(), CredentialsDigest.Scope.READ)),
+                handler.getConf(), tableDesc.getProperties(), CredentialsDigest.Scope.READ),
+            "bq.connector.read.session.values",
+            CredentialsDigest.encodeReadSessionValues(handler.getConf())),
         secrets);
   }
 
@@ -203,8 +205,8 @@ public class BigQueryStorageHandlerTest {
   }
 
   @Test
-  public void testConfigureOutputJobPropertiesRecordsCredentialsDigest(@TempDir File tempDir)
-      throws Exception {
+  public void testConfigureOutputJobPropertiesRecordsCredentialsDigestAndWriteMethod(
+      @TempDir File tempDir) throws Exception {
     BigQueryStorageHandler handler = createHandler();
     handler.getConf().set("hive.query.id", "query123");
     handler.getConf().set("hadoop.tmp.dir", tempDir.getAbsolutePath());
@@ -213,21 +215,24 @@ public class BigQueryStorageHandlerTest {
     tableDesc.getProperties().setProperty("bq.write.method", "indirect");
     tableDesc.getProperties().setProperty("bq.temp.gcs.path", "gs://table-bucket/tmp");
     String expected =
-        CredentialsDigest.compute(
-            handler.getConf(), tableDesc.getProperties(), CredentialsDigest.Scope.WRITE);
+        CredentialsDigest.compute(handler.getConf(), CredentialsDigest.Scope.CREDENTIALS);
     Map<String, String> jobProperties = new HashMap<>();
     handler.configureOutputJobProperties(tableDesc, jobProperties);
     assertEquals(expected, jobProperties.get("bq.connector.credentials.digest"));
+    assertEquals(
+        "indirect",
+        JobDetails.readJobDetailsFile(handler.getConf(), "default.mytable").getWriteMethod());
 
-    // Session wins on fill-only write overlay
-    handler.getConf().set("bq.temp.gcs.path", "gs://session-bucket/tmp");
+    // Session write method wins over table property in persisted JobDetails
+    handler.getConf().set("bq.write.method", "direct");
     Map<String, String> sessionWinsProps = new HashMap<>();
     handler.configureOutputJobProperties(tableDesc, sessionWinsProps);
+    assertEquals(
+        "direct",
+        JobDetails.readJobDetailsFile(handler.getConf(), "default.mytable").getWriteMethod());
     tableDesc.setJobProperties(sessionWinsProps);
     JobConf writeConf = new JobConf(handler.getConf());
     org.apache.hadoop.hive.ql.exec.Utilities.copyTableJobPropertiesToConf(tableDesc, writeConf);
-    assertEquals("gs://session-bucket/tmp", writeConf.get("bq.temp.gcs.path"));
-    assertEquals("indirect", writeConf.get("bq.write.method"));
     StorageHandlerCheck.checkWriteCredentialsDigest(writeConf);
   }
 

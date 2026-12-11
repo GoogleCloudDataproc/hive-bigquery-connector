@@ -660,7 +660,8 @@ case and leading or trailing whitespace:
   and token files; serialized filter expressions; Hive security managers; and classpath JARs/files.
 * The connector's internal keys `bq.output.tables`, `bq.create.tables`,
   `...this.is.an.output.job...`, `bq.connector.query.id`, `hcat.output.schema`,
-  `bq.connector.credentials.digest`, `bq.connector.read.digest`, and `bq.connector.split.claim`.
+  `bq.connector.credentials.digest`, `bq.connector.read.digest`, `bq.connector.read.session.values`,
+  and `bq.connector.split.claim`.
 * Hive and Hadoop plan, hook, committer, serialization, and path keys: `hive.exec.plan`,
   `hive.rpc.query.plan`, `has.map.work`, `has.reduce.work`, `sarg.pushdown`, `hive.aux.jars.path`,
   `hive.reloadable.aux.jars.path`, `hive.jar.path`, `hive.jar.directory`, `hive.exec.pre.hooks`,
@@ -679,20 +680,22 @@ BigQuery table.
 
 The connector also fails a query if another table in it (for example, a non-BigQuery table) sets
 protected options as table properties. At runtime, it compares covered job configuration properties
-against the compile-time settings (HiveServer2's configuration overlaid with the BigQuery table's
-own allowed view or write properties):
+against the compile-time settings (HiveServer2's configuration, overlaid on reads with the BigQuery
+table's own allowed view properties):
 
-* For all queries: credentials (`bq.credentials.*`, `bq.access.token*`, `bq.impersonation.*`,
-  `hadoop.security.credential.provider.path`), GCS connector settings (`fs.gs.*`, `google.cloud.*`,
-  `fs.*.impl`, `fs.AbstractFileSystem.*.impl`), work directory settings (`bq.work.dir.*`), and
-  connector test hooks (`hive.bq.connector.*`).
+* For all queries (reads and writes): credentials (`bq.credentials.*`, `bq.access.token*`,
+  `bq.impersonation.*`, `hadoop.security.credential.provider.path`), GCS connector settings
+  (`fs.gs.*`, `google.cloud.*`, `fs.*.impl`, `fs.AbstractFileSystem.*.impl`), work directory
+  settings (`bq.work.dir.*`), and connector test hooks (`hive.bq.connector.*`).
 * For reads: view materialization settings (`viewsEnabled`, `materializationProject`,
   `viewMaterializationProject`, `materializationDataset`, `viewMaterializationDataset`,
   `materializationExpirationTimeInMinutes`). Setting these on the BigQuery table being read is still
   supported; another table in the query cannot inject them.
-* For writes: staging and write-mode settings (`bq.temp.gcs.path`, `bq.write.method`,
-  `bq.write.at.least.once`). Setting these on the BigQuery table being written is still supported
-  (session settings take precedence); another table in the query cannot inject them.
+
+For writes, `bq.write.method` and `bq.temp.gcs.path` are resolved on HiveServer2 (session settings
+take precedence over the destination table's properties) and saved in the job details file. Writers
+and committers use those saved values and ignore values copied from other tables into the job
+configuration.
 
 Keep the cluster-level properties the same in the HiveServer2 and worker configurations, and don't
 add any of them (for example, `bq.credentials.key`, `fs.gs.encryption.key`, or

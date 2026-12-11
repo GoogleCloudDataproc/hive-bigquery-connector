@@ -85,7 +85,6 @@ public class CredentialsDigestTest {
   public void testSharedCoveredKeys(String key) {
     assertTrue(CredentialsDigest.isCovered(key, Scope.CREDENTIALS));
     assertTrue(CredentialsDigest.isCovered(key, Scope.READ));
-    assertTrue(CredentialsDigest.isCovered(key, Scope.WRITE));
   }
 
   @ParameterizedTest
@@ -103,28 +102,15 @@ public class CredentialsDigestTest {
   public void testReadOnlyCoveredKeys(String key) {
     assertTrue(CredentialsDigest.isCovered(key, Scope.READ));
     assertFalse(CredentialsDigest.isCovered(key, Scope.CREDENTIALS));
-    assertFalse(CredentialsDigest.isCovered(key, Scope.WRITE));
-  }
-
-  @ParameterizedTest
-  @ValueSource(
-      strings = {
-        "bq.temp.gcs.path",
-        "BQ.TEMP.GCS.PATH",
-        " bq.temp.gcs.path ",
-        "bq.write.method",
-        "bq.write.at.least.once"
-      })
-  public void testWriteOnlyCoveredKeys(String key) {
-    assertTrue(CredentialsDigest.isCovered(key, Scope.WRITE));
-    assertFalse(CredentialsDigest.isCovered(key, Scope.CREDENTIALS));
-    assertFalse(CredentialsDigest.isCovered(key, Scope.READ));
   }
 
   @ParameterizedTest
   @ValueSource(
       strings = {
         "bq.table",
+        // Write options are resolved on HS2 into JobDetails, not covered by the digest
+        "bq.temp.gcs.path",
+        "bq.write.method",
         "fs.defaultFS",
         // Checked separately by StorageHandlerCheck (Hive sets the binary one after compile time)
         "mapreduce.job.credentials.json",
@@ -144,7 +130,6 @@ public class CredentialsDigestTest {
   public void testNotCoveredKeys(String key) {
     assertFalse(CredentialsDigest.isCovered(key, Scope.CREDENTIALS));
     assertFalse(CredentialsDigest.isCovered(key, Scope.READ));
-    assertFalse(CredentialsDigest.isCovered(key, Scope.WRITE));
   }
 
   @Test
@@ -253,46 +238,54 @@ public class CredentialsDigestTest {
   }
 
   @Test
-  public void testTablePropertiesOverlayWriteIsFillOnlyAndSessionWins() throws Exception {
+  public void testEncodeAndRestoreReadSessionValues() {
+    // Empty session still encodes to a non-empty snapshot so it is distinct from an absent secret
+    Configuration emptySession = conf("bq.access.token", "secret");
+    String emptySnapshot = CredentialsDigest.encodeReadSessionValues(emptySession);
+    assertFalse(emptySnapshot.isEmpty());
+    Configuration dirtyJob =
+        conf(
+            "bq.access.token",
+            "secret",
+            "viewsEnabled",
+            "true",
+            "VIEWSENABLED",
+            "true",
+            "materializationDataset",
+            "view_ds");
+    CredentialsDigest.restoreReadSessionValues(dirtyJob, emptySnapshot);
+    assertEquals(null, dirtyJob.getRaw("viewsEnabled"));
+    assertEquals(null, dirtyJob.getRaw("VIEWSENABLED"));
+    assertEquals(null, dirtyJob.getRaw("materializationDataset"));
+    assertEquals("secret", dirtyJob.getRaw("bq.access.token"));
+
+    // Session with raw ${var} values and special characters round-trips verbatim
     Configuration sessionConf =
         conf(
-            "bq.credentials.file",
-            "${cred.dir}/key.json",
-            "cred.dir",
-            "/etc/cluster",
-            "bq.temp.gcs.path",
-            "gs://session-bucket/tmp");
-    Properties tableProps = new Properties();
-    tableProps.setProperty("bq.temp.gcs.path", "gs://table-bucket/tmp"); // session wins
-    tableProps.setProperty("bq.write.method", "indirect"); // fills missing key
-    tableProps.setProperty("bq.write.at.least.once", "true"); // fills missing key
-    tableProps.setProperty("viewsEnabled", "true"); // read-only, ignored for WRITE
-    tableProps.setProperty("bq.access.token", "attacker"); // denied, ignored
-    tableProps.setProperty("cred.dir", "/tmp/attacker"); // non-covered, must not change ${cred.dir}
+            "viewsEnabled",
+            "false",
+            "materializationDataset",
+            "${my.ds}:colon\nnewline",
+            "my.ds",
+            "prod_ds");
+    String snapshot = CredentialsDigest.encodeReadSessionValues(sessionConf);
+    Configuration mrJob = new Configuration(sessionConf);
+    mrJob.set("VIEWSENABLED", "true");
+    mrJob.set("materializationProject", "view_proj");
+    mrJob.set("materializationDataset", "view_ds");
+    CredentialsDigest.restoreReadSessionValues(mrJob, snapshot);
+    assertEquals(null, mrJob.getRaw("VIEWSENABLED"));
+    assertEquals(null, mrJob.getRaw("materializationProject"));
+    assertEquals("false", mrJob.getRaw("viewsEnabled"));
+    assertEquals("${my.ds}:colon\nnewline", mrJob.getRaw("materializationDataset"));
+    assertEquals("prod_ds:colon\nnewline", mrJob.get("materializationDataset"));
 
-    String writeDigest = CredentialsDigest.compute(sessionConf, tableProps, Scope.WRITE);
-    Configuration expectedConf =
-        conf(
-            "bq.credentials.file",
-            "/etc/cluster/key.json",
-            "bq.temp.gcs.path",
-            "gs://session-bucket/tmp",
-            "bq.write.method",
-            "indirect",
-            "bq.write.at.least.once",
-            "true");
-    assertEquals(CredentialsDigest.compute(expectedConf, Scope.WRITE), writeDigest);
-
-    // Matches Utilities.copyTableJobPropertiesToConf on clean table properties
-    Properties cleanTableProps = new Properties();
-    cleanTableProps.setProperty("bq.temp.gcs.path", "gs://table-bucket/tmp");
-    cleanTableProps.setProperty("bq.write.method", "indirect");
-    cleanTableProps.setProperty("bq.write.at.least.once", "true");
-    TableDesc tableDesc = new TableDesc();
-    tableDesc.setProperties(cleanTableProps);
-    JobConf writeConf = new JobConf(sessionConf);
-    Utilities.copyTableJobPropertiesToConf(tableDesc, writeConf);
-    CredentialsDigest.verify(writeConf, writeDigest, Scope.WRITE);
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> CredentialsDigest.decodeReadSessionValues("not-valid"));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> CredentialsDigest.decodeReadSessionValues("v1;99:short"));
   }
 
   @Test
@@ -321,6 +314,7 @@ public class CredentialsDigestTest {
   public void testDigestKeysAreDeniedAsTableProperties() {
     assertTrue(TablePropertiesValidator.isDenied(CredentialsDigest.DIGEST_KEY));
     assertTrue(TablePropertiesValidator.isDenied(CredentialsDigest.READ_DIGEST_KEY));
+    assertTrue(TablePropertiesValidator.isDenied(CredentialsDigest.READ_SESSION_VALUES_KEY));
     assertTrue(TablePropertiesValidator.isDenied(CredentialsDigest.SPLIT_CLAIM_KEY));
   }
 }
