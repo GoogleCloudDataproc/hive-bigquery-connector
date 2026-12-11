@@ -16,16 +16,21 @@
 package com.google.cloud.hive.bigquery.connector.input;
 
 import com.google.cloud.bigquery.storage.v1.DataFormat;
+import com.google.cloud.hive.bigquery.connector.HiveCompat;
 import com.google.cloud.hive.bigquery.connector.StorageHandlerCheck;
+import com.google.cloud.hive.bigquery.connector.config.CredentialsDigest;
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConfig;
 import com.google.cloud.hive.bigquery.connector.input.arrow.ArrowRecordReader;
 import com.google.cloud.hive.bigquery.connector.input.avro.AvroRecordReader;
+import com.google.cloud.hive.bigquery.connector.utils.hcatalog.HCatalogUtils;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.hive.ql.io.CombineHiveInputFormat;
 import org.apache.hadoop.io.NullWritable;
 import org.apache.hadoop.io.ObjectWritable;
 import org.apache.hadoop.mapred.*;
+import org.apache.hive.hcatalog.common.HCatConstants;
+import org.apache.hive.hcatalog.mapreduce.InputJobInfo;
 
 public class BigQueryInputFormat
     implements InputFormat<NullWritable, ObjectWritable>,
@@ -42,8 +47,9 @@ public class BigQueryInputFormat
    */
   @Override
   public InputSplit[] getSplits(JobConf jobConf, int numSplits) {
-    // Must run before anything builds credentials from the job configuration
+    // Must run before anything builds credentials from, or deserializes, the job configuration
     StorageHandlerCheck.checkAndClaimSplitConf(jobConf);
+    applyHive1HCatalogInputTableInfoIfNeeded(jobConf);
     return BigQueryInputSplit.createSplitsFromBigQueryReadStreams(jobConf, numSplits);
   }
 
@@ -58,11 +64,28 @@ public class BigQueryInputFormat
           "The BigQuery connector's input format can only read splits that it created");
     }
     StorageHandlerCheck.checkReadCredentialsDigest(jobConf);
+    applyHive1HCatalogInputTableInfoIfNeeded(jobConf);
     DataFormat readDataFormat = HiveBigQueryConfig.from(jobConf).getReadDataFormat();
     if (readDataFormat.equals(DataFormat.ARROW)) {
       return new ArrowRecordReader((BigQueryInputSplit) inputSplit, jobConf);
     } else {
       return new AvroRecordReader((BigQueryInputSplit) inputSplit, jobConf);
+    }
+  }
+
+  private static void applyHive1HCatalogInputTableInfoIfNeeded(JobConf jobConf) {
+    // Hive 1.2.1's InputJobInfo.readObject crashes when partitions is null during
+    // configureInputJobProperties, so HCatalog input metadata extraction is deferred here
+    // (strictly after StorageHandlerCheck verifies the read digest and signed marker).
+    // Hive 2 and 3 extract metadata in configureInputJobProperties and never deserialize
+    // mapreduce.lib.hcat.job.info here.
+    if ("true".equals(jobConf.getRaw(CredentialsDigest.HCAT_INPUT_MARKER_KEY))
+        && !HiveCompat.getInstance().canDeserializeInputJobInfoInConfigure()) {
+      String serialized = jobConf.get(HCatConstants.HCAT_KEY_JOB_INFO);
+      InputJobInfo inputJobInfo = HCatalogUtils.deserializeHCatalogInputJobInfo(serialized);
+      if (inputJobInfo != null && inputJobInfo.getTableInfo() != null) {
+        HCatalogUtils.updateHadoopConfForHCatalog(jobConf, inputJobInfo.getTableInfo());
+      }
     }
   }
 

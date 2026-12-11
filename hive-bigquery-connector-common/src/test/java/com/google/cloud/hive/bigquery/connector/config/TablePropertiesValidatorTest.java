@@ -56,6 +56,7 @@ public class TablePropertiesValidatorTest {
       "bq.connector.read.digest",
       "bq.connector.split.claim",
       "bq.connector.split.digest",
+      "bq.connector.hcat.input",
       // Serialized filters, query plans, JAR/code loading, hooks, committers, query IDs, security
       "hive.io.filter.expr.serialized",
       "hive.io.filter.text",

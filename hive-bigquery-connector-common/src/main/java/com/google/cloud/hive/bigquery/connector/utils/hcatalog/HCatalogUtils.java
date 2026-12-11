@@ -115,6 +115,19 @@ public class HCatalogUtils {
     }
   }
 
+  /**
+   * Copies the Hive table schema and location properties from {@code tableInfo} into {@code conf}.
+   * Used only on Hive 1 (where {@code InputJobInfo} cannot be deserialized during {@code
+   * configureInputJobProperties} because {@code partitions} is null there) after {@code
+   * StorageHandlerCheck} has verified the read digest and {@code bq.connector.hcat.input} marker.
+   */
+  public static void updateHadoopConfForHCatalog(Configuration conf, HCatTableInfo tableInfo) {
+    Properties properties = createProperties(tableInfo);
+    for (String key : properties.stringPropertyNames()) {
+      conf.set(key, properties.getProperty(key));
+    }
+  }
+
   public static void updateTablePropertiesForHCatalog(
       Properties properties, HCatTableInfo tableInfo) {
     properties.putAll(createProperties(tableInfo));

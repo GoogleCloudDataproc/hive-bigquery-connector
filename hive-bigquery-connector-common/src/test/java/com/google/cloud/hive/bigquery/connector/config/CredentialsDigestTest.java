@@ -105,7 +105,8 @@ public class CredentialsDigestTest {
         "materializationDataset",
         "viewMaterializationDataset",
         "materializationExpirationTimeInMinutes",
-        "VIEWSENABLED"
+        "VIEWSENABLED",
+        "bq.connector.hcat.input"
       })
   public void testReadOnlyCoveredKeys(String key) {
     assertTrue(CredentialsDigest.isCovered(key, Scope.READ));

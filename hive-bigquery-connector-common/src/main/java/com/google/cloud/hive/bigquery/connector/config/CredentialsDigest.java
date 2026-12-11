@@ -87,6 +87,15 @@ public final class CredentialsDigest {
    */
   public static final String SPLIT_DIGEST_KEY = "bq.connector.split.digest";
 
+  /**
+   * Internal marker recorded in Hive 1 read {@code jobProperties} ({@code "true"} for HCatalog
+   * reads, {@code "false"} for regular Hive reads) so {@code BigQueryInputFormat} only defers
+   * {@code InputJobInfo} deserialization for genuine Hive 1 HCatalog reads (where {@code
+   * InputJobInfo.partitions} is null during {@code configureInputJobProperties}). Covered by {@link
+   * Scope#READ} and denied as a table property.
+   */
+  public static final String HCAT_INPUT_MARKER_KEY = "bq.connector.hcat.input";
+
   /** Matched case-insensitively against the start of configuration keys (both scopes). */
   static final ImmutableList<String> COVERED_PREFIXES =
       ImmutableList.of(
@@ -123,7 +132,8 @@ public final class CredentialsDigest {
           "viewmaterializationproject",
           "materializationdataset",
           "viewmaterializationdataset",
-          "materializationexpirationtimeinminutes");
+          "materializationexpirationtimeinminutes",
+          HCAT_INPUT_MARKER_KEY);
 
   /**
    * Write-only staging and write-mode settings, matched case-insensitively. Allowed on the BigQuery

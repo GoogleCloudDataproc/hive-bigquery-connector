@@ -364,4 +364,19 @@ public class StorageHandlerCheckJobSecretsTest {
     addJobSecrets(taskConf, secrets);
     StorageHandlerCheck.checkReadCredentialsDigest(taskConf);
   }
+
+  @Test
+  public void testCreateReadJobSecretsAlwaysRecordsSplitDigestWhenOverridesNonEmpty() {
+    // Even when splitConfOverrides only contains non-covered keys (so splitDigest == taskDigest),
+    // SPLIT_DIGEST_KEY must still be recorded so a multi-HCatLoader job overwrites any stale
+    // SPLIT_DIGEST_KEY left in shared Credentials by an earlier loader.
+    JobConf compileTimeConf = new JobConf(false);
+    Map<String, String> nonCoveredOverrides = new java.util.HashMap<>();
+    nonCoveredOverrides.put("hive.metastore.uris", "thrift://metastore:9083");
+    Map<String, String> secrets =
+        StorageHandlerCheck.createReadJobSecrets(compileTimeConf, null, nonCoveredOverrides);
+    assertEquals(
+        secrets.get(CredentialsDigest.READ_DIGEST_KEY),
+        secrets.get(CredentialsDigest.SPLIT_DIGEST_KEY));
+  }
 }

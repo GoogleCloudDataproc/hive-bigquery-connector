@@ -247,9 +247,9 @@ public final class StorageHandlerCheck {
       }
       String splitDigest =
           CredentialsDigest.compute(splitConf, tableProperties, CredentialsDigest.Scope.READ);
-      if (!splitDigest.equals(taskDigest)) {
-        secrets.put(CredentialsDigest.SPLIT_DIGEST_KEY, splitDigest);
-      }
+      // Always record SPLIT_DIGEST_KEY when splitConfOverrides is non-empty so a multi-HCatLoader
+      // job overwrites any stale SPLIT_DIGEST_KEY left in shared Credentials by an earlier loader.
+      secrets.put(CredentialsDigest.SPLIT_DIGEST_KEY, splitDigest);
     }
     return secrets;
   }

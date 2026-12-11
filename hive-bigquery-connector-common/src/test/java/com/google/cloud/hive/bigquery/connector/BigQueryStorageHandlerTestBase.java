@@ -137,6 +137,15 @@ public abstract class BigQueryStorageHandlerTestBase {
         exception, "[ mapreduce.lib.hcat.job.info]", "(<the keys listed above>)");
   }
 
+  private static Configuration expectedReadDigestConf(Configuration conf, boolean isHCatalogInput) {
+    if (HiveCompat.getInstance().canDeserializeInputJobInfoInConfigure()) {
+      return conf;
+    }
+    Configuration copy = new Configuration(conf);
+    copy.set(CredentialsDigest.HCAT_INPUT_MARKER_KEY, isHCatalogInput ? "true" : "false");
+    return copy;
+  }
+
   @Test
   public void testConfigureInputJobPropertiesAllowsRegularProperties() {
     BigQueryStorageHandlerBase storageHandler = createConfiguredStorageHandler();
@@ -147,13 +156,18 @@ public abstract class BigQueryStorageHandlerTestBase {
     storageHandler.configureInputJobProperties(tableDesc, jobProperties);
     // Recorded so that BigQueryInputFormat accepts the job, including HCatalog jobs, which copy the
     // job properties (but not the table properties) into the job configuration
-    assertThat(jobProperties)
-        .containsExactly(
-            "storage_handler",
-            "com.google.cloud.hive.bigquery.connector.BigQueryStorageHandler",
-            CredentialsDigest.READ_DIGEST_KEY,
-            CredentialsDigest.compute(
-                storageHandler.getConf(), tableDesc.getProperties(), CredentialsDigest.Scope.READ));
+    Map<String, String> expected = new HashMap<>();
+    expected.put("storage_handler", StorageHandlerCheck.STORAGE_HANDLER_CLASS);
+    expected.put(
+        CredentialsDigest.READ_DIGEST_KEY,
+        CredentialsDigest.compute(
+            expectedReadDigestConf(storageHandler.getConf(), false),
+            tableDesc.getProperties(),
+            CredentialsDigest.Scope.READ));
+    if (!HiveCompat.getInstance().canDeserializeInputJobInfoInConfigure()) {
+      expected.put(CredentialsDigest.HCAT_INPUT_MARKER_KEY, "false");
+    }
+    assertThat(jobProperties).containsExactlyEntriesIn(expected);
   }
 
   @Test
@@ -165,17 +179,20 @@ public abstract class BigQueryStorageHandlerTestBase {
         createTableDesc("viewsEnabled", "true", "materializationDataset", "view_ds");
     Map<String, String> jobProperties = new HashMap<>();
     storageHandler.configureInputJobProperties(tableDesc, jobProperties);
-    assertThat(jobProperties)
-        .containsExactly(
-            "storage_handler",
-            StorageHandlerCheck.STORAGE_HANDLER_CLASS,
-            "viewsEnabled",
-            "true",
-            "materializationDataset",
-            "view_ds",
-            CredentialsDigest.READ_DIGEST_KEY,
-            CredentialsDigest.compute(
-                storageHandler.getConf(), tableDesc.getProperties(), CredentialsDigest.Scope.READ));
+    Map<String, String> expected = new HashMap<>();
+    expected.put("storage_handler", StorageHandlerCheck.STORAGE_HANDLER_CLASS);
+    expected.put("viewsEnabled", "true");
+    expected.put("materializationDataset", "view_ds");
+    expected.put(
+        CredentialsDigest.READ_DIGEST_KEY,
+        CredentialsDigest.compute(
+            expectedReadDigestConf(storageHandler.getConf(), false),
+            tableDesc.getProperties(),
+            CredentialsDigest.Scope.READ));
+    if (!HiveCompat.getInstance().canDeserializeInputJobInfoInConfigure()) {
+      expected.put(CredentialsDigest.HCAT_INPUT_MARKER_KEY, "false");
+    }
+    assertThat(jobProperties).containsExactlyEntriesIn(expected);
   }
 
   @Test
@@ -244,7 +261,7 @@ public abstract class BigQueryStorageHandlerTestBase {
         exception, "[mapreduce.lib.hcatoutput.info]", "('mapreduce.lib.hcatoutput.info')");
   }
 
-  protected static String serializedSampleInputJobInfo() throws Exception {
+  protected static Table createSampleHmsTable() {
     StorageDescriptor sd = new StorageDescriptor();
     sd.setCols(
         Arrays.asList(
@@ -265,9 +282,45 @@ public abstract class BigQueryStorageHandlerTestBase {
     parameters.put("bq.table", "myproject.mydataset.mytable");
     parameters.put("storage_handler", StorageHandlerCheck.STORAGE_HANDLER_CLASS);
     table.setParameters(parameters);
+    return table;
+  }
+
+  protected static String serializedSampleInputJobInfo() throws Exception {
     InputJobInfo inputJobInfo =
-        HCatalogJobInfoTestFactory.createInputJobInfo(table, new Properties());
+        HCatalogJobInfoTestFactory.createInputJobInfo(createSampleHmsTable(), new Properties());
     return HCatUtil.serialize(inputJobInfo);
+  }
+
+  /**
+   * Simulates HCatalog's InitializeInput calling HCatUtil.getInputJobProperties before setting
+   * InputJobInfo.partitions (which is null at that point and crashes Hive 1.2.1's
+   * InputJobInfo.readObject if deserialized during configureInputJobProperties).
+   */
+  @Test
+  public void testHCatUtilGetInputJobPropertiesWithNullPartitions() throws Exception {
+    BigQueryStorageHandlerBase storageHandler = createStorageHandler();
+    JobConf jobConf = new JobConf(false);
+    storageHandler.setConf(jobConf);
+    InputJobInfo inputJobInfo =
+        HCatalogJobInfoTestFactory.createInputJobInfoWithNullPartitions(
+            createSampleHmsTable(), new Properties());
+
+    Map<String, String> jobProperties =
+        HCatUtil.getInputJobProperties(storageHandler, inputJobInfo);
+
+    assertThat(jobProperties.get("bq.table")).isEqualTo("myproject.mydataset.mytable");
+    assertThat(jobProperties.get("storage_handler"))
+        .isEqualTo(StorageHandlerCheck.STORAGE_HANDLER_CLASS);
+    assertThat(jobProperties.containsKey(TableScanDesc.FILTER_EXPR_CONF_STR)).isFalse();
+    if (HiveCompat.getInstance().canDeserializeInputJobInfoInConfigure()) {
+      assertThat(jobProperties.get("location")).isEqualTo("file:/tmp/warehouse/mytable");
+      assertThat(jobProperties.get("columns")).isEqualTo("number,text");
+      assertThat(jobProperties.get("columns.types")).isEqualTo("bigint:string");
+      assertThat(jobProperties.get("column.name.delimiter")).isEqualTo(",");
+      assertThat(jobProperties.containsKey(CredentialsDigest.HCAT_INPUT_MARKER_KEY)).isFalse();
+    } else {
+      assertThat(jobProperties.get(CredentialsDigest.HCAT_INPUT_MARKER_KEY)).isEqualTo("true");
+    }
   }
 
   @Test
@@ -284,17 +337,23 @@ public abstract class BigQueryStorageHandlerTestBase {
     Map<String, String> jobProperties = new HashMap<>();
     storageHandler.configureInputJobProperties(tableDesc, jobProperties);
 
-    assertThat(jobProperties.get("location")).isEqualTo("file:/tmp/warehouse/mytable");
-    assertThat(jobProperties.get("columns")).isEqualTo("number,text");
-    assertThat(jobProperties.get("columns.types")).isEqualTo("bigint:string");
-    assertThat(jobProperties.get("column.name.delimiter")).isEqualTo(",");
+    if (HiveCompat.getInstance().canDeserializeInputJobInfoInConfigure()) {
+      assertThat(jobProperties.get("location")).isEqualTo("file:/tmp/warehouse/mytable");
+      assertThat(jobProperties.get("columns")).isEqualTo("number,text");
+      assertThat(jobProperties.get("columns.types")).isEqualTo("bigint:string");
+      assertThat(jobProperties.get("column.name.delimiter")).isEqualTo(",");
+    } else {
+      assertThat(jobProperties.get(CredentialsDigest.HCAT_INPUT_MARKER_KEY)).isEqualTo("true");
+    }
     assertThat(jobProperties.get("bq.table")).isEqualTo("myproject.mydataset.mytable");
     assertThat(jobProperties.get("storage_handler"))
         .isEqualTo(StorageHandlerCheck.STORAGE_HANDLER_CLASS);
     assertThat(jobProperties.get(CredentialsDigest.READ_DIGEST_KEY))
         .isEqualTo(
             CredentialsDigest.compute(
-                jobConf, tableDesc.getProperties(), CredentialsDigest.Scope.READ));
+                expectedReadDigestConf(jobConf, true),
+                tableDesc.getProperties(),
+                CredentialsDigest.Scope.READ));
     assertThat(jobProperties.containsKey(TableScanDesc.FILTER_EXPR_CONF_STR)).isFalse();
   }
 

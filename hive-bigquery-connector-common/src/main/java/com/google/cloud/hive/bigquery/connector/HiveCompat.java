@@ -552,4 +552,14 @@ public abstract class HiveCompat {
   public Map<String, String> getHCatalogHiveConfOverrides(JobConf jobConf) {
     return Collections.emptyMap();
   }
+
+  /**
+   * Returns true if HCatalog's {@code InputJobInfo} can safely be deserialized during {@code
+   * configureInputJobProperties}. On Hive 1.2.1, HCatalog calls {@code configureInputJobProperties}
+   * before setting {@code InputJobInfo.partitions}, and {@code InputJobInfo.readObject} throws a
+   * {@link NullPointerException} when {@code partitions} is null.
+   */
+  public boolean canDeserializeInputJobInfoInConfigure() {
+    return true;
+  }
 }

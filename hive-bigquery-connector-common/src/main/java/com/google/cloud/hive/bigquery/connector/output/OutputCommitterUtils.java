@@ -72,6 +72,10 @@ public class OutputCommitterUtils {
 
   public static void abortJob(Configuration conf, String hmsDbTableName) throws IOException {
     JobDetails jobDetails = JobDetails.readJobDetailsFile(conf, hmsDbTableName);
+    if (jobDetails == null) {
+      LOG.warn("Skipping the abort for table {}: job details file is empty", hmsDbTableName);
+      return;
+    }
     try {
       StorageHandlerCheck.check(jobDetails.getTableProperties());
     } catch (IllegalArgumentException e) {

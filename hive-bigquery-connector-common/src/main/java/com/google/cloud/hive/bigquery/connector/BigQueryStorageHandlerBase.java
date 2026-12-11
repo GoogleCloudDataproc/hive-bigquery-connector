@@ -404,40 +404,60 @@ public abstract class BigQueryStorageHandlerBase
   public void configureInputJobProperties(TableDesc tableDesc, Map<String, String> jobProperties) {
     validateTableProperties(tableDesc, /* allowClearedFilter= */ true);
     Properties tableProperties = tableDesc.getProperties();
+    boolean isHCatalogInput =
+        tableDesc.getJobProperties() != null
+            && tableDesc.getJobProperties().containsKey(HCatConstants.HCAT_KEY_JOB_INFO);
+    boolean canDeserializeInConfigure =
+        HiveCompat.getInstance().canDeserializeInputJobInfoInConfigure();
+    Configuration digestConf = conf;
+    if (!canDeserializeInConfigure) {
+      String hcatMarker = isHCatalogInput ? "true" : "false";
+      digestConf = new Configuration(conf);
+      digestConf.set(CredentialsDigest.HCAT_INPUT_MARKER_KEY, hcatMarker);
+      if (jobProperties != null) {
+        jobProperties.put(CredentialsDigest.HCAT_INPUT_MARKER_KEY, hcatMarker);
+      }
+    }
     if (jobProperties != null) {
       CredentialsDigest.pinReadTableProperties(tableProperties, jobProperties);
       jobProperties.put(
           hive_metastoreConstants.META_TABLE_STORAGE, StorageHandlerCheck.STORAGE_HANDLER_CLASS);
       jobProperties.put(
           CredentialsDigest.READ_DIGEST_KEY,
-          CredentialsDigest.compute(conf, tableProperties, CredentialsDigest.Scope.READ));
+          CredentialsDigest.compute(digestConf, tableProperties, CredentialsDigest.Scope.READ));
     }
     // Special case for HCatalog: HCatalog puts InputJobInfo in tableDesc.getJobProperties()
     // in-process (table properties can't populate TableDesc.jobProperties, and the key is a denied
-    // table property anyway). Extract the needed table properties and schema/location properties
-    // into jobProperties once here so BigQueryInputFormat never has to deserialize
-    // mapreduce.lib.hcat.job.info from the job configuration at split or task time.
-    if (tableDesc.getJobProperties() != null
-        && tableDesc.getJobProperties().containsKey(HCatConstants.HCAT_KEY_JOB_INFO)) {
-      String serializedInputJobInfo =
-          tableDesc.getJobProperties().get(HCatConstants.HCAT_KEY_JOB_INFO);
-      InputJobInfo inputJobInfo =
-          HCatalogUtils.deserializeHCatalogInputJobInfo(serializedInputJobInfo);
+    // table property anyway). On Hive 2+, extract the needed table properties and schema/location
+    // properties into jobProperties once here so BigQueryInputFormat never has to deserialize
+    // mapreduce.lib.hcat.job.info from the job configuration at split or task time. On Hive 1.2.1,
+    // HCatalog hasn't populated InputJobInfo.partitions yet (deserializing would NPE), so we copy
+    // table properties here and defer InputJobInfo extraction to BigQueryInputFormat behind the
+    // signed bq.connector.hcat.input marker.
+    if (isHCatalogInput) {
       if (jobProperties != null) {
         if (tableProperties != null) {
           for (String property : tableProperties.stringPropertyNames()) {
-            if (!property.equals(hive_metastoreConstants.META_TABLE_STORAGE)
-                && !property.equals(CredentialsDigest.DIGEST_KEY)
-                && !property.equals(CredentialsDigest.READ_DIGEST_KEY)
-                && !property.equals(CredentialsDigest.SPLIT_CLAIM_KEY)
-                && !property.equals(CredentialsDigest.SPLIT_DIGEST_KEY)
-                && !property.equals(TableScanDesc.FILTER_EXPR_CONF_STR)) {
+            String trimmedProperty = property.trim();
+            if (!trimmedProperty.equals(hive_metastoreConstants.META_TABLE_STORAGE)
+                && !trimmedProperty.equals(CredentialsDigest.DIGEST_KEY)
+                && !trimmedProperty.equals(CredentialsDigest.READ_DIGEST_KEY)
+                && !trimmedProperty.equals(CredentialsDigest.SPLIT_CLAIM_KEY)
+                && !trimmedProperty.equals(CredentialsDigest.SPLIT_DIGEST_KEY)
+                && !trimmedProperty.equals(CredentialsDigest.HCAT_INPUT_MARKER_KEY)
+                && !trimmedProperty.equals(TableScanDesc.FILTER_EXPR_CONF_STR)) {
               jobProperties.put(property, tableProperties.getProperty(property));
             }
           }
         }
-        if (inputJobInfo != null && inputJobInfo.getTableInfo() != null) {
-          HCatalogUtils.putTableInfoJobProperties(jobProperties, inputJobInfo.getTableInfo());
+        if (canDeserializeInConfigure) {
+          String serializedInputJobInfo =
+              tableDesc.getJobProperties().get(HCatConstants.HCAT_KEY_JOB_INFO);
+          InputJobInfo inputJobInfo =
+              HCatalogUtils.deserializeHCatalogInputJobInfo(serializedInputJobInfo);
+          if (inputJobInfo != null && inputJobInfo.getTableInfo() != null) {
+            HCatalogUtils.putTableInfoJobProperties(jobProperties, inputJobInfo.getTableInfo());
+          }
         }
       }
       recordReadJobSecretsForHCatalog(tableDesc);

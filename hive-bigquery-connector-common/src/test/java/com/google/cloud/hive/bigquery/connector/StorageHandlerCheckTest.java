@@ -411,4 +411,20 @@ public class StorageHandlerCheckTest {
         IllegalArgumentException.class,
         () -> new BigQueryOutputFormat().getRecordWriter(null, jobConf, "ignored", null));
   }
+
+  @Test
+  public void testAbortJobHandlesEmptyJobDetailsFile(@TempDir Path tempDir) throws Exception {
+    JobConf jobConf = new JobConf();
+    jobConf.set("fs.defaultFS", "file:///");
+    jobConf.set("hadoop.tmp.dir", tempDir.toString());
+    jobConf.set("hive.query.id", "q_empty_abort");
+
+    org.apache.hadoop.fs.Path detailsPath =
+        com.google.cloud.hive.bigquery.connector.utils.JobUtils.getJobDetailsFilePath(
+            jobConf, "default.mytable");
+    detailsPath.getFileSystem(jobConf).create(detailsPath, true).close();
+
+    // Empty JSON causes Gson to return null; abortJob must return cleanly without NPE.
+    OutputCommitterUtils.abortJob(jobConf, "default.mytable");
+  }
 }

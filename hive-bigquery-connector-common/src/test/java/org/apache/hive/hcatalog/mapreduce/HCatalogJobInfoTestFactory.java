@@ -27,13 +27,25 @@ import org.apache.hadoop.hive.metastore.api.Table;
  */
 public class HCatalogJobInfoTestFactory {
 
-  public static InputJobInfo createInputJobInfo(Table table, Properties properties)
-      throws IOException {
+  /**
+   * Builds an InputJobInfo without populating {@code partitions} (matching HCatalog's {@code
+   * InitializeInput.getInputJobInfo}, which calls {@code HCatUtil.getInputJobProperties} before
+   * calling {@code inputJobInfo.setPartitions(...)}). On Hive 1.2.1, deserializing such an
+   * InputJobInfo throws a NullPointerException inside {@code InputJobInfo.readObject}.
+   */
+  public static InputJobInfo createInputJobInfoWithNullPartitions(
+      Table table, Properties properties) throws IOException {
     InputJobInfo inputJobInfo =
         InputJobInfo.create(table.getDbName(), table.getTableName(), null, properties);
     inputJobInfo.setTableInfo(HCatTableInfo.valueOf(table));
+    return inputJobInfo;
+  }
+
+  public static InputJobInfo createInputJobInfo(Table table, Properties properties)
+      throws IOException {
+    InputJobInfo inputJobInfo = createInputJobInfoWithNullPartitions(table, properties);
     // Hive 1 and 2 fail to deserialize an InputJobInfo whose partitions are null. HCatalog always
-    // sets them, to an empty list for an unpartitioned table.
+    // sets them, to an empty list for an unpartitioned table, before writing the job conf.
     inputJobInfo.setPartitions(new ArrayList<>());
     return inputJobInfo;
   }
