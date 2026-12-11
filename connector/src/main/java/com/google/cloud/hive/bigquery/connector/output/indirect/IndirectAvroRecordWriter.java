@@ -17,15 +17,20 @@ package com.google.cloud.hive.bigquery.connector.output.indirect;
 
 import com.google.cloud.hive.bigquery.connector.BigQuerySerDe;
 import com.google.cloud.hive.bigquery.connector.JobDetails;
+import com.google.cloud.hive.bigquery.connector.StorageHandlerCheck;
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConfig;
 import com.google.cloud.hive.bigquery.connector.output.WriterRegistry;
+import com.google.cloud.hive.bigquery.connector.utils.FileSystemUtils;
 import com.google.cloud.hive.bigquery.connector.utils.JobUtils;
 import com.google.cloud.hive.bigquery.connector.utils.avro.AvroUtils;
 import com.google.cloud.hive.bigquery.connector.utils.hive.HiveUtils;
+import java.io.Closeable;
 import java.io.IOException;
 import org.apache.avro.Schema;
 import org.apache.avro.file.DataFileWriter;
 import org.apache.avro.generic.GenericRecord;
+import org.apache.hadoop.conf.Configuration;
+import org.apache.hadoop.fs.FileSystem;
 import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.hive.ql.exec.FileSinkOperator;
 import org.apache.hadoop.hive.serde2.objectinspector.StructObjectInspector;
@@ -49,6 +54,8 @@ public class IndirectAvroRecordWriter
   JobDetails jobDetails;
   StructObjectInspector rowObjectInspector;
   Schema avroSchema;
+  final Configuration gcsConf;
+  final FileSystem fileSystem;
   final DataFileWriter<GenericRecord> dataFileWriter;
   final String writerId;
 
@@ -62,7 +69,25 @@ public class IndirectAvroRecordWriter
     Path filePath =
         JobUtils.getTaskWriterOutputFile(
             jobDetails, taskAttemptID, writerId, HiveBigQueryConfig.LOAD_FILE_EXTENSION);
-    this.dataFileWriter = AvroUtils.createDataFileWriter(jobConf, jobDetails, filePath);
+    // Attach the GCS connector's access token provider only to an isolated configuration for this
+    // writer, not to the shared jobConf (so other tables in the job keep their own GCS auth).
+    this.gcsConf = StorageHandlerCheck.trustedGcsConf(jobConf);
+    FileSystem fs = null;
+    try {
+      fs = filePath.getFileSystem(gcsConf);
+      this.dataFileWriter = AvroUtils.createDataFileWriter(gcsConf, fs, jobDetails, filePath);
+      this.fileSystem = fs;
+    } catch (IOException | RuntimeException e) {
+      try {
+        FileSystemUtils.closeIfUncachedGcs(gcsConf, fs);
+      } catch (IOException suppressed) {
+        e.addSuppressed(suppressed);
+      }
+      if (e instanceof RuntimeException) {
+        throw (RuntimeException) e;
+      }
+      throw new RuntimeException(e);
+    }
   }
 
   @Override
@@ -80,7 +105,9 @@ public class IndirectAvroRecordWriter
 
   @Override
   public void close(boolean abort) throws IOException {
-    dataFileWriter.close();
+    try (Closeable ignored = () -> FileSystemUtils.closeIfUncachedGcs(gcsConf, fileSystem)) {
+      dataFileWriter.close();
+    }
   }
 
   @Override

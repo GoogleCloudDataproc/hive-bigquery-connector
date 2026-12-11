@@ -28,9 +28,42 @@ import org.apache.hadoop.mapreduce.JobID;
  */
 public class HiveUtils {
 
-  /** Returns the ID of the Hive query as set by Hive in the configuration. */
+  /**
+   * Returns the ID of the Hive query as set by Hive in the configuration, rejecting path traversal
+   * or URI delimiter characters.
+   */
   public static String getQueryId(Configuration conf) {
-    return HiveConf.getVar(conf, HiveConf.ConfVars.HIVEQUERYID);
+    String queryId = HiveConf.getVar(conf, HiveConf.ConfVars.HIVEQUERYID);
+    if (queryId != null && !queryId.isEmpty()) {
+      validateSafeIdentifier(queryId, "query ID");
+    }
+    return queryId;
+  }
+
+  /** Rejects path separators, URI delimiters, and relative path components in an identifier. */
+  public static void validateSafeIdentifier(String value, String name) {
+    if (".".equals(value)
+        || value.contains("..")
+        || value.indexOf('/') >= 0
+        || value.indexOf('\\') >= 0
+        || value.indexOf(':') >= 0
+        || value.indexOf('#') >= 0
+        || value.indexOf('?') >= 0
+        || value.indexOf('\0') >= 0) {
+      throw new IllegalArgumentException(String.format("Invalid %s: %s", name, value));
+    }
+  }
+
+  /**
+   * Returns true if this configuration is for a MapReduce job rather than a fetch task (which has
+   * no serialized query plan).
+   */
+  public static boolean isMRJob(JobConf job) {
+    if (job == null) {
+      return false;
+    }
+    String plan = HiveConf.getVar(job, HiveConf.ConfVars.PLAN);
+    return plan != null && !plan.isEmpty();
   }
 
   public static String getDbTableName(org.apache.hadoop.hive.metastore.api.Table table) {
@@ -50,6 +83,7 @@ public class HiveUtils {
 
   private static JobID getJobIDWithVertexAppended(JobID jobID, String vertexId) {
     if (vertexId != null && !vertexId.isEmpty()) {
+      validateSafeIdentifier(vertexId, "Tez vertex index");
       return new JobID(jobID.getJtIdentifier() + vertexId, jobID.getId());
     } else {
       return jobID;

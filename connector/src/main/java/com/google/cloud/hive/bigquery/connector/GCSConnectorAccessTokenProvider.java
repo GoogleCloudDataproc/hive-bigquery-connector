@@ -94,6 +94,11 @@ public class GCSConnectorAccessTokenProvider implements AccessTokenProvider {
 
   @Override
   public void setConf(Configuration configuration) {
+    // The GCS connector creates this provider for any configuration whose fs.gs.auth.* settings
+    // name it, including a plain GCS table's job configuration with those settings as table
+    // properties. Only build the connector's credentials for isolated configurations created in
+    // this JVM by StorageHandlerCheck.trustedGcsConf.
+    StorageHandlerCheck.checkGcsAccessTokenProviderConf(configuration);
     conf = configuration;
     Injector injector =
         Guice.createInjector(new BigQueryClientModule(), new HiveBigQueryConnectorModule(conf));

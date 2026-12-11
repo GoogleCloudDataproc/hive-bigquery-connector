@@ -26,6 +26,7 @@ import com.google.cloud.bigquery.connector.common.BigQueryCredentialsSupplier;
 import com.google.cloud.bigquery.connector.common.BigQueryUtil;
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConfig;
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConnectorModule;
+import com.google.cloud.hive.bigquery.connector.config.TablePropertiesValidator;
 import com.google.cloud.hive.bigquery.connector.output.BigQueryOutputCommitter;
 import com.google.cloud.hive.bigquery.connector.utils.JobUtils;
 import com.google.cloud.hive.bigquery.connector.utils.JobUtils.CleanMessage;
@@ -44,6 +45,7 @@ import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.hive.common.StatsSetupConst;
 import org.apache.hadoop.hive.conf.HiveConf;
 import org.apache.hadoop.hive.metastore.DefaultHiveMetaHook;
+import org.apache.hadoop.hive.metastore.api.EnvironmentContext;
 import org.apache.hadoop.hive.metastore.api.FieldSchema;
 import org.apache.hadoop.hive.metastore.api.MetaException;
 import org.apache.hadoop.hive.metastore.api.Table;
@@ -171,6 +173,17 @@ public class BigQueryMetaHook extends DefaultHiveMetaHook {
    */
   @Override
   public void preCreateTable(Table table) throws MetaException {
+    // Must run before anything builds a BigQuery client from the table parameters.
+    Map<String, String> serdeParameters =
+        table.getSd() != null && table.getSd().getSerdeInfo() != null
+            ? table.getSd().getSerdeInfo().getParameters()
+            : null;
+    SortedSet<String> deniedKeys =
+        TablePropertiesValidator.findDeniedKeys(table.getParameters(), serdeParameters);
+    if (!deniedKeys.isEmpty()) {
+      throw new MetaException(TablePropertiesValidator.createOrAlterErrorMessage(deniedKeys));
+    }
+
     // Make sure the specified types are supported
     validateHiveTypes(table.getSd().getCols());
 
@@ -313,17 +326,51 @@ public class BigQueryMetaHook extends DefaultHiveMetaHook {
           throw new MetaException("CTAS currently not supported in Tez mode for BigQuery table.");
         }
         JobDetails jobDetails = JobDetails.readJobDetailsFile(conf, hmsDbTableName);
+        StorageHandlerCheck.check(jobDetails.getTableProperties());
         jobDetails.setBigquerySchema(tableSchema);
+        jobDetails.setWriteMethod(opts.getWriteMethod());
 
         if (opts.getWriteMethod().equals(HiveBigQueryConfig.WRITE_METHOD_INDIRECT)) {
           configJobDetailsForIndirectWrite(opts, jobDetails, tableSchema, injector);
         }
-        Path queryTempOutputPath = JobUtils.getQueryTempOutputPath(conf, opts);
-        jobDetails.setJobTempOutputPath(new Path(queryTempOutputPath, hmsDbTableName));
+        jobDetails.setJobTempOutputPath(
+            JobUtils.getTableTempOutputPath(conf, opts, hmsDbTableName));
         JobDetails.writeJobDetailsFile(conf, jobDetailsFilePath, jobDetails);
       }
     } catch (IOException e) {
       LOG.warn("Can not update jobDetails for table {}", hmsDbTableName);
+    }
+  }
+
+  /**
+   * Rejects ALTER TABLE ... SET TBLPROPERTIES with credential, impersonation, or connector-internal
+   * keys.
+   */
+  @Override
+  public void preAlterTable(Table table, EnvironmentContext context) throws MetaException {
+    // Keep Hive's default rule that only ADDPROPS and DROPPROPS are allowed on non-native tables.
+    super.preAlterTable(table, context);
+    String alterOpType =
+        context == null || context.getProperties() == null
+            ? null
+            : context.getProperties().get(ALTER_TABLE_OPERATION_TYPE);
+    if ("DROPPROPS".equals(alterOpType)) {
+      // UNSET TBLPROPERTIES only removes keys. Allow it even if other denied keys remain, so that
+      // owners of existing tables can remove them one at a time.
+      return;
+    }
+    // ADDPROPS can't change SerDe parameters, and checking them there would stop a managed table
+    // with denied SerDe parameters from being marked EXTERNAL before it is dropped and recreated.
+    // When alterOpType is absent (e.g. a direct metastore client call that can rewrite the full
+    // StorageDescriptor), validate SerDe parameters too.
+    Map<String, String> serdeParams =
+        alterOpType == null && table.getSd() != null && table.getSd().getSerdeInfo() != null
+            ? table.getSd().getSerdeInfo().getParameters()
+            : null;
+    SortedSet<String> deniedKeys =
+        TablePropertiesValidator.findDeniedKeys(table.getParameters(), serdeParams);
+    if (!deniedKeys.isEmpty()) {
+      throw new MetaException(TablePropertiesValidator.createOrAlterErrorMessage(deniedKeys));
     }
   }
 
@@ -335,14 +382,7 @@ public class BigQueryMetaHook extends DefaultHiveMetaHook {
   /** Called before insert query. */
   @Override
   public void preInsertTable(Table table, boolean overwrite) throws MetaException {
-    Map<String, String> tableParameters = table.getParameters();
-    Injector injector =
-        Guice.createInjector(
-            new BigQueryClientModule(), new HiveBigQueryConnectorModule(conf, tableParameters));
-    BigQueryClient bqClient = injector.getInstance(BigQueryClient.class);
-    HiveBigQueryConfig opts = injector.getInstance(HiveBigQueryConfig.class);
-
-    // Load the job details file from HDFS
+    // Load and validate the job details file from HDFS before initializing credentials/clients.
     JobDetails jobDetails;
     String hmsDbTableName = HiveUtils.getDbTableName(table);
     Path jobDetailsFilePath = JobUtils.getJobDetailsFilePath(conf, hmsDbTableName);
@@ -351,6 +391,14 @@ public class BigQueryMetaHook extends DefaultHiveMetaHook {
     } catch (IOException e) {
       throw new RuntimeException(e);
     }
+    StorageHandlerCheck.check(jobDetails.getTableProperties());
+
+    Map<String, String> tableParameters = table.getParameters();
+    Injector injector =
+        Guice.createInjector(
+            new BigQueryClientModule(), new HiveBigQueryConnectorModule(conf, tableParameters));
+    BigQueryClient bqClient = injector.getInstance(BigQueryClient.class);
+    HiveBigQueryConfig opts = injector.getInstance(HiveBigQueryConfig.class);
 
     TableId destTableId =
         BigQueryUtil.parseTableId(tableParameters.get(HiveBigQueryConfig.TABLE_KEY));
@@ -365,6 +413,7 @@ public class BigQueryMetaHook extends DefaultHiveMetaHook {
     }
     jobDetails.setOverwrite(overwrite);
     jobDetails.setBigquerySchema(bigQuerySchema);
+    jobDetails.setWriteMethod(opts.getWriteMethod());
 
     if (opts.getWriteMethod().equals(HiveBigQueryConfig.WRITE_METHOD_DIRECT)) {
       // Special case: 'INSERT OVERWRITE' operation while using the 'direct'
@@ -395,8 +444,7 @@ public class BigQueryMetaHook extends DefaultHiveMetaHook {
     } else {
       configJobDetailsForIndirectWrite(opts, jobDetails, bigQuerySchema, injector);
     }
-    Path queryTempOutputPath = JobUtils.getQueryTempOutputPath(conf, opts);
-    jobDetails.setJobTempOutputPath(new Path(queryTempOutputPath, hmsDbTableName));
+    jobDetails.setJobTempOutputPath(JobUtils.getTableTempOutputPath(conf, opts, hmsDbTableName));
     JobDetails.writeJobDetailsFile(conf, jobDetailsFilePath, jobDetails);
   }
 

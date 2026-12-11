@@ -16,6 +16,7 @@
 package com.google.cloud.hive.bigquery.connector.output;
 
 import com.google.cloud.hive.bigquery.connector.JobDetails;
+import com.google.cloud.hive.bigquery.connector.StorageHandlerCheck;
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConfig;
 import com.google.cloud.hive.bigquery.connector.output.direct.DirectOutputCommitter;
 import com.google.cloud.hive.bigquery.connector.output.indirect.IndirectOutputCommitter;
@@ -23,6 +24,7 @@ import com.google.cloud.hive.bigquery.connector.utils.JobUtils;
 import com.google.cloud.hive.bigquery.connector.utils.JobUtils.CleanMessage;
 import com.google.common.collect.Sets;
 import java.io.IOException;
+import java.util.Collections;
 import java.util.Set;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.mapred.JobConf;
@@ -35,11 +37,18 @@ import org.slf4j.LoggerFactory;
 public class BigQueryOutputCommitter extends OutputCommitter {
   private static final Logger LOG = LoggerFactory.getLogger(BigQueryOutputCommitter.class);
 
-  public static void commit(Configuration conf, JobDetails jobDetails) throws IOException {
-    HiveBigQueryConfig opts = HiveBigQueryConfig.from(conf, jobDetails.getTableProperties());
-    String writeMethod = opts.getWriteMethod();
+  public static void commit(Configuration trustedConf, JobDetails jobDetails) throws IOException {
+    // The job details' table properties come from the output table's descriptor.
+    StorageHandlerCheck.check(jobDetails.getTableProperties());
+    String writeMethod = jobDetails.getValidatedWriteMethod();
+    // The committer runs with HiveServer2's configuration (Tez), or with the MapReduce job's
+    // configuration after commitJob or abortJob checked its write digest (Hadoop's output spec
+    // check copies every output table's properties into it), so it's safe to let the GCS
+    // connector use the connector's credentials here (for example, to list and delete the
+    // indirect write method's temporary files).
+    Configuration conf = StorageHandlerCheck.trustedGcsConf(trustedConf);
     // Pick the appropriate OutputCommitter (direct or indirect) based on the
-    // configured write method
+    // write method resolved on HiveServer2.
     try {
       if (writeMethod.equals(HiveBigQueryConfig.WRITE_METHOD_INDIRECT)) {
         IndirectOutputCommitter.commitJob(conf, jobDetails);
@@ -56,13 +65,18 @@ public class BigQueryOutputCommitter extends OutputCommitter {
   @Override
   public void commitJob(JobContext jobContext) throws IOException {
     JobConf jobConf = jobContext.getJobConf();
+    // On MapReduce, Hadoop's output spec check copies the properties of every output table of the
+    // job (only for keys not set yet) into this configuration. BigQueryOutputCommitter is only
+    // attached to jobs with a BigQuery output table, so fail closed if the compile-time write
+    // digest is missing or mismatched before reading job details or using credentials.
+    StorageHandlerCheck.checkWriteCredentialsDigest(jobConf);
     Set<String> outputTables = getOutputTables(jobConf);
     LOG.info("Committing job {} with output tables {}", jobContext.getJobID(), outputTables);
     for (String hmsDbTableName : outputTables) {
       JobDetails jobDetails;
       try {
         jobDetails = JobDetails.readJobDetailsFile(jobConf, hmsDbTableName);
-      } catch (Exception e) {
+      } catch (IOException e) {
         // TO-DO: should we abort the job?
         LOG.warn("JobDetails not found for table {}, skip it", hmsDbTableName);
         continue;
@@ -75,22 +89,40 @@ public class BigQueryOutputCommitter extends OutputCommitter {
   @Override
   public void abortJob(JobContext jobContext, int status) throws IOException {
     JobConf jobConf = jobContext.getJobConf();
+    // See commitJob. Without a matching digest, skip the cleanup that uses the connector's
+    // credentials rather than fail the abort.
+    try {
+      StorageHandlerCheck.checkWriteCredentialsDigest(jobConf);
+    } catch (IllegalArgumentException e) {
+      LOG.warn(
+          "Skipping the BigQuery connector's cleanup for job {}: {}",
+          jobContext.getJobID(),
+          e.getMessage());
+      super.abortJob(jobContext, status);
+      return;
+    }
     Set<String> outputTables = getOutputTables(jobConf);
     LOG.info("aborting job {} with output tables {}", jobContext.getJobID(), outputTables);
     for (String hmsDbTableName : outputTables) {
       JobDetails jobDetails;
       try {
         jobDetails = JobDetails.readJobDetailsFile(jobConf, hmsDbTableName);
-      } catch (Exception e) {
-        LOG.warn("JobDetails not found for table {}, skip it", hmsDbTableName);
+      } catch (IOException | IllegalArgumentException e) {
+        LOG.warn("JobDetails not found or invalid for table {}, skip it", hmsDbTableName);
         continue;
       }
-      HiveBigQueryConfig opts = HiveBigQueryConfig.from(jobConf, jobDetails.getTableProperties());
-      String writeMethod = opts.getWriteMethod();
+      String writeMethod;
+      try {
+        StorageHandlerCheck.check(jobDetails.getTableProperties());
+        writeMethod = jobDetails.getValidatedWriteMethod();
+      } catch (IllegalArgumentException e) {
+        LOG.warn("Not aborting table {}: {}", hmsDbTableName, e.getMessage());
+        continue;
+      }
       if (writeMethod.equals(HiveBigQueryConfig.WRITE_METHOD_DIRECT)) {
         DirectOutputCommitter.abortJob(jobConf, jobDetails);
       }
-      JobUtils.deleteJobTempOutput(jobConf, jobDetails);
+      JobUtils.deleteJobTempOutput(StorageHandlerCheck.trustedGcsConf(jobConf), jobDetails);
     }
     super.abortJob(jobContext, status);
   }
@@ -121,8 +153,11 @@ public class BigQueryOutputCommitter extends OutputCommitter {
     // Do nothing
   }
 
-  private Set<String> getOutputTables(JobConf jobConf) {
+  static Set<String> getOutputTables(Configuration jobConf) {
     String outputTables = jobConf.get(HiveBigQueryConfig.OUTPUT_TABLES_KEY);
+    if (outputTables == null || outputTables.isEmpty()) {
+      return Collections.emptySet();
+    }
     return Sets.newHashSet(HiveBigQueryConfig.TABLE_NAME_SPLITTER.split(outputTables));
   }
 }

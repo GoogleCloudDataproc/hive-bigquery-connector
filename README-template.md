@@ -307,6 +307,9 @@ performance -- you can use it by setting the `hive.execution.engine=tez` configu
 Since BigQuery is [backed by a columnar datastore](https://cloud.google.com/blog/big-data/2016/04/inside-capacitor-bigquerys-next-generation-columnar-storage-format),
 it can efficiently stream data without reading all columns.
 
+Note: On the MapReduce execution engine, MapReduce jobs read all columns of the BigQuery table (fetch
+tasks and Tez still prune columns). Use Tez for column pruning on full jobs.
+
 ## Predicate pushdowns
 
 The connector supports predicate pushdowns to the BigQuery Storage Read API. This allows to filter
@@ -642,9 +645,83 @@ There are multiple options to override the default behavior and to provide custo
   with the `bq.access.token` configuration property. You can generate an access token by running
   `gcloud auth application-default print-access-token`.
 
+### Security
+
+Set credential and impersonation properties only in the cluster configuration (for example,
+`hive-site.xml` or Dataproc cluster properties). The connector rejects tables whose `TBLPROPERTIES`
+or `SERDEPROPERTIES` contain any of the following, because anyone who can create or alter a table
+could otherwise choose the credentials used by everyone who queries it. Keys are matched ignoring
+case and leading or trailing whitespace:
+
+* Keys that start with `bq.credentials.`, `bq.access.token`, `bq.impersonation.`, `bq.work.dir.`,
+  `fs.`, `google.cloud.`, `hadoop.security.`, `mapreduce.lib.hcat`, `mapreduce.job.credentials.`,
+  `hive.bq.connector.`, `hive.io.filter.`, `hive.security.`, or `hive.added.`. This covers the GCS
+  connector's credentials, endpoints, proxies, and file system classes; Hadoop credential providers
+  and token files; serialized filter expressions; Hive security managers; and classpath JARs/files.
+* The connector's internal keys `bq.output.tables`, `bq.create.tables`,
+  `...this.is.an.output.job...`, `bq.connector.query.id`, `hcat.output.schema`,
+  `bq.connector.credentials.digest`, `bq.connector.read.digest`, `bq.connector.read.session.values`,
+  `bq.connector.split.claim`, and `bq.connector.gcs.token`.
+* Hive and Hadoop plan, hook, committer, serialization, and path keys: `hive.exec.plan`,
+  `hive.rpc.query.plan`, `has.map.work`, `has.reduce.work`, `sarg.pushdown`, `hive.aux.jars.path`,
+  `hive.reloadable.aux.jars.path`, `hive.jar.path`, `hive.jar.directory`, `hive.exec.pre.hooks`,
+  `hive.exec.post.hooks`, `hive.exec.failure.hooks`, `hive.exec.driver.run.hooks`,
+  `hive.query.lifetime.hooks`, `hive.semantic.analyzer.hook`, `hive.io.exception.handlers`,
+  `hive.execution.engine`, `mapred.output.committer.class`, `mapreduce.outputcommitter.class`,
+  `hive.tez.mapreduce.output.committer.class`, `hadoop.tmp.dir`, `hive.query.id`,
+  `io.serializations`, and `io.compression.codecs`.
+
+`CREATE TABLE` and `ALTER TABLE ... SET TBLPROPERTIES` fail if they set any of these keys. Reads and
+writes of an existing table that has them fail with an error that lists the keys. To fix such a
+table, remove the keys with `ALTER TABLE ... UNSET TBLPROPERTIES (...)`. `SERDEPROPERTIES` can't be
+unset, so drop and recreate the table instead. For a managed table, first run
+`ALTER TABLE ... SET TBLPROPERTIES ('EXTERNAL'='TRUE')` so that dropping it doesn't delete the
+BigQuery table.
+
+The connector also fails a query if another table in it (for example, a non-BigQuery table) sets
+protected options as table properties. At runtime, it compares covered job configuration properties
+against the compile-time settings (HiveServer2's configuration, overlaid on reads with the BigQuery
+table's own allowed view properties):
+
+* For all queries (reads and writes): credentials (`bq.credentials.*`, `bq.access.token*`,
+  `bq.impersonation.*`, `hadoop.security.credential.provider.path`), GCS connector settings
+  (`fs.gs.*`, `google.cloud.*`, `fs.*.impl`, `fs.AbstractFileSystem.*.impl`), work directory
+  settings (`bq.work.dir.*`), and connector test hooks (`hive.bq.connector.*`).
+* For reads: view materialization settings (`viewsEnabled`, `materializationProject`,
+  `viewMaterializationProject`, `materializationDataset`, `viewMaterializationDataset`,
+  `materializationExpirationTimeInMinutes`). Setting these on the BigQuery table being read is still
+  supported; another table in the query cannot inject them.
+
+For writes, `bq.write.method` and `bq.temp.gcs.path` are resolved on HiveServer2 (session settings
+take precedence over the destination table's properties) and saved in the job details file. Writers
+and committers use those saved values and ignore values copied from other tables into the job
+configuration.
+
+Keep the cluster-level properties the same in the HiveServer2 and worker configurations, and don't
+add any of them (for example, `bq.credentials.key`, `fs.gs.encryption.key`, or
+`google.cloud.auth.service.account.json.keyfile`) to `hive.conf.hidden.list`: Hive blanks hidden
+properties in job configurations, so such queries fail.
+
+For the same reason, the connector refuses to compute input splits or accept output specs in jobs
+whose configuration sets `mapreduce.job.credentials.json`, or a `mapreduce.job.credentials.binary`
+file other than the `HADOOP_TOKEN_FILE_LOCATION` environment variable on HiveServer2.
+
+If a write job fails before the connector can clean up, temporary files of the `indirect` write
+method may remain in `bq.temp.gcs.path`. Consider a GCS lifecycle rule on that location to delete
+old files.
+
+To keep end users from changing these properties with `SET` statements, we also recommend that you:
+
+* Enable SQL standard based authorization or Apache Ranger in HiveServer2, so that users can only
+  `SET` properties that match `hive.security.authorization.sqlstd.confwhitelist`.
+* Add the credential and impersonation properties to `hive.conf.restricted.list`. Hive 3.x matches
+  this list by prefix.
+
 ## Known issues and limitations
 
-* The `UPDATE`, `MERGE`, and `DELETE`, and `ALTER TABLE` statements are currently not supported.
+* The `UPDATE`, `MERGE`, and `DELETE` statements are currently not supported. For `ALTER TABLE`,
+  only `SET TBLPROPERTIES` and `UNSET TBLPROPERTIES` are supported (schema changes via `ALTER TABLE`
+  are not supported).
 * The `PARTITIONED BY`, `CLUSTERED BY`, `INSERT INTO PARTITION`, and
   `INSERT INTO PARTITION OVERWRITE` statements are currently not supported. Note, however, that
   partitioning and clustering in BigQuery are supported via `TBLPROPERTIES`. See the corresponding

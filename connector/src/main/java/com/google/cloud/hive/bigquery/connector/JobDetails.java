@@ -17,6 +17,7 @@ package com.google.cloud.hive.bigquery.connector;
 
 import com.google.cloud.bigquery.Schema;
 import com.google.cloud.bigquery.TableId;
+import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConfig;
 import com.google.cloud.hive.bigquery.connector.utils.FileSystemUtils;
 import com.google.cloud.hive.bigquery.connector.utils.JobUtils;
 import com.google.cloud.hive.bigquery.connector.utils.bq.BigQueryUtils;
@@ -37,6 +38,7 @@ public class JobDetails {
   private TableId tableId;
   private TableId finalTableId;
   private boolean overwrite;
+  private String writeMethod;
   // for direct it is where the stream reference files are, for indirect output in gcs temp path
   private Path jobTempOutputPath;
   private Properties hmsTableProperties;
@@ -69,6 +71,27 @@ public class JobDetails {
 
   public void setOverwrite(boolean overwrite) {
     this.overwrite = overwrite;
+  }
+
+  public String getWriteMethod() {
+    return writeMethod;
+  }
+
+  public void setWriteMethod(String writeMethod) {
+    this.writeMethod = writeMethod;
+  }
+
+  /**
+   * Returns the HS2-resolved write method persisted in this job details file, throwing if it is
+   * missing or invalid (never falling back to the task or committer {@code JobConf}).
+   */
+  public String getValidatedWriteMethod() {
+    if (HiveBigQueryConfig.WRITE_METHOD_DIRECT.equals(writeMethod)
+        || HiveBigQueryConfig.WRITE_METHOD_INDIRECT.equals(writeMethod)) {
+      return writeMethod;
+    }
+    throw new IllegalArgumentException(
+        "Invalid or missing write method in job details: " + writeMethod);
   }
 
   public Path getJobTempOutputPath() {

@@ -235,9 +235,11 @@ public class HiveBigQueryConfig
 
   public static HiveBigQueryConfig from(Configuration conf, Map<String, String> tableParameters) {
     ImmutableMap<String, String> confAsMap = convertHadoopConfigurationToMap(conf);
-    if (tableParameters == null) {
-      tableParameters = new HashMap<>();
-    }
+    // Credentials, impersonation, and connector internals must only come from the cluster
+    // configuration, never from table or SerDe properties. Drop them silently here rather than
+    // throwing, so that DROP TABLE and other remediation paths keep working. Reads and writes
+    // of such tables are rejected in BigQueryStorageHandler.
+    tableParameters = TablePropertiesValidator.withoutDeniedKeys(tableParameters);
     HiveBigQueryConfig opts = new HiveBigQueryConfig();
     opts.traceId = Optional.of(getTraceId(conf));
     opts.proxyConfig = HiveBigQueryProxyConfig.from(conf);

@@ -28,7 +28,6 @@ import java.io.IOException;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import org.apache.commons.lang.StringUtils;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.CommonConfigurationKeys;
 import org.apache.hadoop.fs.FileSystem;
@@ -79,26 +78,57 @@ public class JobUtils {
     return getQuerySubDir(conf, parentPath);
   }
 
+  static String validatePathSegment(String value, String name) {
+    if (value == null || value.isEmpty()) {
+      throw new IllegalArgumentException(
+          String.format("Invalid %s for path construction: %s", name, value));
+    }
+    HiveUtils.validateSafeIdentifier(value, name);
+    return value;
+  }
+
+  static Path resolveDirectChild(Path parent, String childSegment, String name) {
+    if (parent == null) {
+      throw new IllegalArgumentException(
+          String.format("Parent path must not be null when resolving %s", name));
+    }
+    validatePathSegment(childSegment, name);
+    // For scheme-only bucket roots like "gs://my-bucket", URI path is "" whereas child.getParent()
+    // has URI path "/", so normalize the parent to root "/" before resolving and comparing.
+    Path normalizedParent = parent.toUri().getPath().isEmpty() ? new Path(parent, "/") : parent;
+    Path child = new Path(normalizedParent, childSegment);
+    if (!normalizedParent.equals(child.getParent()) || !childSegment.equals(child.getName())) {
+      throw new IllegalArgumentException(
+          String.format("Resolved %s escapes parent directory %s: %s", name, parent, child));
+    }
+    return child;
+  }
+
   /**
    * Returns the location of the "details" file, which contains strategic details about a job that
    * can be consulted at various stages of the job's execution.
    */
   public static Path getJobDetailsFilePath(Configuration conf, String hmsDbTableName) {
     Path workDir = getQueryWorkDir(conf);
-    Path tblWorkPath = new Path(workDir, hmsDbTableName);
-    return new Path(tblWorkPath, HiveBigQueryConfig.JOB_DETAILS_FILE);
+    Path tblWorkPath = resolveDirectChild(workDir, hmsDbTableName, "table name");
+    return resolveDirectChild(tblWorkPath, HiveBigQueryConfig.JOB_DETAILS_FILE, "job details file");
   }
 
   private static Path getQuerySubDir(Configuration conf, String pathBase) {
-    String base = StringUtils.removeEnd(pathBase, "/");
-    return new Path(
-        String.format(
-            "%s/%s%s",
-            base,
-            conf.get(
-                HiveBigQueryConfig.WORK_DIR_NAME_PREFIX_KEY,
-                HiveBigQueryConfig.WORK_DIR_NAME_PREFIX_DEFAULT),
-            HiveUtils.getQueryId(conf)));
+    if (pathBase == null || pathBase.isEmpty()) {
+      throw new IllegalArgumentException("Base path must not be empty");
+    }
+    String queryId = validatePathSegment(HiveUtils.getQueryId(conf), "query ID");
+    String prefix =
+        conf.get(
+            HiveBigQueryConfig.WORK_DIR_NAME_PREFIX_KEY,
+            HiveBigQueryConfig.WORK_DIR_NAME_PREFIX_DEFAULT);
+    if (prefix == null) {
+      prefix = "";
+    } else if (!prefix.isEmpty()) {
+      HiveUtils.validateSafeIdentifier(prefix, "work dir name prefix");
+    }
+    return resolveDirectChild(new Path(pathBase), prefix + queryId, "query work directory");
   }
 
   public static Path getQueryTempOutputPath(Configuration conf, HiveBigQueryConfig opts) {
@@ -111,6 +141,11 @@ public class JobUtils {
     }
   }
 
+  public static Path getTableTempOutputPath(
+      Configuration conf, HiveBigQueryConfig opts, String hmsDbTableName) {
+    return resolveDirectChild(getQueryTempOutputPath(conf, opts), hmsDbTableName, "table name");
+  }
+
   /**
    * Returns the name of a temporary Avro file name where the task writer will write its output data
    * to. The file will actually be loaded into BigQuery later at the end of the job.
@@ -119,14 +154,12 @@ public class JobUtils {
    */
   public static Path getTaskWriterOutputFile(
       JobDetails jobDetails, TaskAttemptID taskAttemptID, String writerId, String suffix) {
-    return new Path(
-        jobDetails.getJobTempOutputPath(),
+    String fileName =
         String.format(
             "%s_%s_%s.%s",
-            getTableIdPrefix(jobDetails.getTableId()),
-            taskAttemptID.getTaskID(),
-            writerId,
-            suffix));
+            getTableIdPrefix(jobDetails.getTableId()), taskAttemptID.getTaskID(), writerId, suffix);
+    return resolveDirectChild(
+        jobDetails.getJobTempOutputPath(), fileName, "task writer output file");
   }
 
   /** Return the name prefix for the temp file. */
@@ -146,7 +179,7 @@ public class JobUtils {
   /** Deletes the job directory for a table. */
   public static void deleteJobDir(Configuration conf, String hmsDbTableName) throws IOException {
     Path workDir = getQueryWorkDir(conf);
-    Path tblJobPath = new Path(workDir, hmsDbTableName);
+    Path tblJobPath = resolveDirectChild(workDir, hmsDbTableName, "table name");
     FileSystem fs = tblJobPath.getFileSystem(conf);
     if (fs.exists(tblJobPath)) {
       fs.delete(tblJobPath);

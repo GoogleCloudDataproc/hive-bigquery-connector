@@ -16,6 +16,7 @@
 package com.google.cloud.hive.bigquery.connector.output;
 
 import com.google.cloud.hive.bigquery.connector.JobDetails;
+import com.google.cloud.hive.bigquery.connector.StorageHandlerCheck;
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConfig;
 import com.google.cloud.hive.bigquery.connector.output.direct.DirectRecordWriter;
 import com.google.cloud.hive.bigquery.connector.output.indirect.IndirectAvroRecordWriter;
@@ -44,9 +45,18 @@ public class BigQueryOutputFormat
   public org.apache.hadoop.mapred.RecordWriter<NullWritable, Writable> getRecordWriter(
       FileSystem fileSystem, JobConf jobConf, String hmsDbTableName, Progressable progressable)
       throws IOException {
+    // Hive always calls getHiveRecordWriter, which gets the output table's own properties. A job
+    // configuration alone can't prove that the table uses the storage handler (Hadoop trims
+    // property names, so a " storage_handler" table property would look like the real one), so
+    // refuse direct calls.
+    throw new IllegalArgumentException(StorageHandlerCheck.errorMessage());
+  }
+
+  private org.apache.hadoop.mapred.RecordWriter<NullWritable, Writable> createRecordWriter(
+      JobConf jobConf, String hmsDbTableName) throws IOException {
     JobDetails jobDetails = JobDetails.readJobDetailsFile(jobConf, hmsDbTableName);
-    String writeMethod =
-        HiveBigQueryConfig.getWriteMethod(jobConf, jobDetails.getTableProperties());
+    StorageHandlerCheck.check(jobDetails.getTableProperties());
+    String writeMethod = jobDetails.getValidatedWriteMethod();
     if (writeMethod.equals(HiveBigQueryConfig.WRITE_METHOD_INDIRECT)) {
       return new IndirectAvroRecordWriter(jobConf, jobDetails);
     } else {
@@ -63,15 +73,20 @@ public class BigQueryOutputFormat
       Properties properties,
       Progressable progressable)
       throws IOException {
+    // Hive passes the output table's properties here. The job configuration may instead hold the
+    // properties of an input table, so it can't be used to check the output table. Properties
+    // keys aren't trimmed, so a " storage_handler" table property doesn't pass.
+    StorageHandlerCheck.check(properties);
+    StorageHandlerCheck.checkWriteCredentialsDigest(jobConf);
     String hmsDbTableName = properties.getProperty("name");
     if (hmsDbTableName == null) {
       throw new RuntimeException("properties do have have hive table name");
     }
-    return (RecordWriter) getRecordWriter(null, jobConf, hmsDbTableName, null);
+    return (RecordWriter) createRecordWriter(jobConf, hmsDbTableName);
   }
 
   @Override
   public void checkOutputSpecs(FileSystem fileSystem, JobConf jobConf) throws IOException {
-    // Do nothing
+    StorageHandlerCheck.checkNoCredentialsFiles(jobConf);
   }
 }

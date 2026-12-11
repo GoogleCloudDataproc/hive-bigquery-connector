@@ -16,11 +16,14 @@
 package com.google.cloud.hive.bigquery.connector.input;
 
 import com.google.cloud.bigquery.storage.v1.DataFormat;
+import com.google.cloud.hive.bigquery.connector.StorageHandlerCheck;
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConfig;
 import com.google.cloud.hive.bigquery.connector.input.arrow.ArrowRecordReader;
 import com.google.cloud.hive.bigquery.connector.input.avro.AvroRecordReader;
+import com.google.cloud.hive.bigquery.connector.utils.hive.HiveUtils;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.Path;
+import org.apache.hadoop.hive.conf.HiveConf;
 import org.apache.hadoop.hive.ql.io.CombineHiveInputFormat;
 import org.apache.hadoop.io.NullWritable;
 import org.apache.hadoop.io.ObjectWritable;
@@ -41,12 +44,30 @@ public class BigQueryInputFormat
    */
   @Override
   public InputSplit[] getSplits(JobConf jobConf, int numSplits) {
-    return BigQueryInputSplit.createSplitsFromBigQueryReadStreams(jobConf, numSplits);
+    // Must run before anything builds credentials from the job configuration.
+    StorageHandlerCheck.checkAndClaimSplitConf(jobConf);
+    String engine = HiveConf.getVar(jobConf, HiveConf.ConfVars.HIVE_EXECUTION_ENGINE);
+    boolean isMrJob = "mr".equalsIgnoreCase(engine) && HiveUtils.isMRJob(jobConf);
+    try {
+      return BigQueryInputSplit.createSplitsFromBigQueryReadStreams(jobConf, numSplits);
+    } finally {
+      if (isMrJob) {
+        // Restore READ-only session values on MapReduce's shared newjob so this table's
+        // viewsEnabled/materialization* properties don't leak into the next BigQuery table in the
+        // same map work. Never mutate FetchOperator's JobConf (where isMrJob is false), because
+        // FetchOperator reuses it for getRecordReader afterwards.
+        StorageHandlerCheck.restoreMrReadSessionValues(jobConf);
+      }
+    }
   }
 
   @Override
   public RecordReader<NullWritable, ObjectWritable> getRecordReader(
       InputSplit inputSplit, JobConf jobConf, Reporter reporter) {
+    // The split itself can only come from getSplits, which checked (and, for fetch tasks, consumed
+    // from this same configuration) the storage handler's split claim. Here, only check that no
+    // other table changed the credential settings.
+    StorageHandlerCheck.checkReadCredentialsDigest(jobConf);
     DataFormat readDataFormat = HiveBigQueryConfig.from(jobConf).getReadDataFormat();
     if (readDataFormat.equals(DataFormat.ARROW)) {
       return new ArrowRecordReader((BigQueryInputSplit) inputSplit, jobConf);
