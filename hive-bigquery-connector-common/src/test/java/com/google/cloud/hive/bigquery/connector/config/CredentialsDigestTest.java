@@ -368,6 +368,12 @@ public class CredentialsDigestTest {
     assertThrows(
         IllegalArgumentException.class,
         () -> CredentialsDigest.decodeReadSessionValues("v1;15:bq.access.token4:evil"));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> CredentialsDigest.decodeReadSessionValues("v1;2147483647:x"));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> CredentialsDigest.decodeReadSessionValues("v1;12:viewsEnabled2147483647:x"));
   }
 
   @Test
