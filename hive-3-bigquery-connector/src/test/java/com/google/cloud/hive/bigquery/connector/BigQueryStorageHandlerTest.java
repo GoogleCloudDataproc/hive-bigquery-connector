@@ -74,7 +74,9 @@ public class BigQueryStorageHandlerTest extends BigQueryStorageHandlerTestBase {
             "true",
             "bq.connector.read.digest",
             CredentialsDigest.compute(
-                jobConf, tableDesc.getProperties(), CredentialsDigest.Scope.READ));
+                jobConf, tableDesc.getProperties(), CredentialsDigest.Scope.READ),
+            "bq.connector.read.session.values",
+            CredentialsDigest.encodeReadSessionValues(jobConf));
   }
 
   @Test

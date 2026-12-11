@@ -427,4 +427,44 @@ public class StorageHandlerCheckTest {
     // Empty JSON causes Gson to return null; abortJob must return cleanly without NPE.
     OutputCommitterUtils.abortJob(jobConf, "default.mytable");
   }
+
+  @Test
+  public void testMrMultiTableViewThenTableRestoresSessionReadValuesWithoutJobSecrets() {
+    // Simulates Hive 1/2 (no job secrets): snapshot is stored in jobProperties.
+    JobConf sessionConf = new JobConf(false);
+    sessionConf.set("hive.execution.engine", "mr");
+    sessionConf.set("hive.exec.plan", "/tmp/fake-plan");
+    sessionConf.set("bq.access.token.provider.fqcn", "com.example.DoesNotExist");
+    sessionConf.set("viewsEnabled", "false");
+
+    Properties viewProps = new Properties();
+    viewProps.setProperty("viewsEnabled", "true");
+    viewProps.setProperty("materializationDataset", "view_ds");
+
+    JobConf sharedNewJob = new JobConf(sessionConf);
+    sharedNewJob.set("storage_handler", StorageHandlerCheck.STORAGE_HANDLER_CLASS);
+    sharedNewJob.set("viewsEnabled", "true");
+    sharedNewJob.set("materializationDataset", "view_ds");
+    sharedNewJob.set(
+        CredentialsDigest.READ_DIGEST_KEY,
+        CredentialsDigest.compute(sessionConf, viewProps, CredentialsDigest.Scope.READ));
+    sharedNewJob.set(
+        CredentialsDigest.READ_SESSION_VALUES_KEY,
+        CredentialsDigest.encodeReadSessionValues(sessionConf));
+
+    BigQueryInputFormat inputFormat = new BigQueryInputFormat();
+    assertThrows(RuntimeException.class, () -> inputFormat.getSplits(sharedNewJob, 1));
+
+    // After View 1's getSplits returns, session values are restored and snapshot key is unset.
+    assertEquals("false", sharedNewJob.get("viewsEnabled"));
+    assertEquals(null, sharedNewJob.get("materializationDataset"));
+    assertEquals(null, sharedNewJob.getRaw(CredentialsDigest.READ_SESSION_VALUES_KEY));
+
+    // Table 2 (plain BigQuery table) applies its job properties and succeeds.
+    sharedNewJob.set("storage_handler", StorageHandlerCheck.STORAGE_HANDLER_CLASS);
+    sharedNewJob.set(
+        CredentialsDigest.READ_DIGEST_KEY,
+        CredentialsDigest.compute(sessionConf, CredentialsDigest.Scope.READ));
+    StorageHandlerCheck.checkAndClaimSplitConf(sharedNewJob);
+  }
 }

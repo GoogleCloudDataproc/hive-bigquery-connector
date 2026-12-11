@@ -81,6 +81,7 @@ public final class TablePropertiesValidator {
           CredentialsDigest.SPLIT_CLAIM_KEY,
           CredentialsDigest.SPLIT_DIGEST_KEY,
           CredentialsDigest.HCAT_INPUT_MARKER_KEY,
+          CredentialsDigest.READ_SESSION_VALUES_KEY,
           // Query plan, deserialization, code/JAR loading, hooks, committers, and work-dir paths
           "hive.exec.plan",
           "hive.rpc.query.plan",

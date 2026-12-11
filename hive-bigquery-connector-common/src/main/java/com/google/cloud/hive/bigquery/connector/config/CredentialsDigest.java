@@ -20,6 +20,9 @@ import com.google.common.collect.ImmutableSet;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
@@ -96,6 +99,17 @@ public final class CredentialsDigest {
    */
   public static final String HCAT_INPUT_MARKER_KEY = "bq.connector.hcat.input";
 
+  /**
+   * Snapshot of the pre-overlay HS2 session values for {@link #READ_ONLY_COVERED_KEYS}, recorded as
+   * a job secret on Hive 3 and as a job property on Hive 1 and 2. Used by {@code
+   * BigQueryInputFormat.getSplits} on MapReduce to restore the shared {@code newjob} after a
+   * BigQuery view table's split computation so its {@code viewsEnabled}/{@code materialization*}
+   * table properties don't leak into the next BigQuery table in the same map work.
+   */
+  public static final String READ_SESSION_VALUES_KEY = "bq.connector.read.session.values";
+
+  private static final String READ_SESSION_VALUES_PREFIX = "v1;";
+
   /** Matched case-insensitively against the start of configuration keys (both scopes). */
   static final ImmutableList<String> COVERED_PREFIXES =
       ImmutableList.of(
@@ -149,6 +163,103 @@ public final class CredentialsDigest {
       Pattern.compile("^fs\\.(abstractfilesystem\\.)?[^.]+\\.impl$");
 
   private CredentialsDigest() {}
+
+  static boolean isReadOnlyCoveredKey(String key) {
+    return key != null && READ_ONLY_COVERED_KEYS.contains(key.trim().toLowerCase(Locale.ROOT));
+  }
+
+  /**
+   * Encodes all entries in {@code conf} whose normalized name is in {@link #READ_ONLY_COVERED_KEYS}
+   * using their exact raw keys and raw (unsubstituted) values. Always returns a non-empty string
+   * (prefixed with {@code "v1;"}) so an empty snapshot can be distinguished from an absent secret.
+   */
+  public static String encodeReadSessionValues(Configuration conf) {
+    SortedMap<String, String> sessionValues = new TreeMap<>();
+    for (Map.Entry<String, String> entry : conf) {
+      String key = entry.getKey();
+      if (isReadOnlyCoveredKey(key)) {
+        String raw = conf.getRaw(key);
+        if (raw != null) {
+          sessionValues.put(key, raw);
+        }
+      }
+    }
+    StringBuilder sb = new StringBuilder(READ_SESSION_VALUES_PREFIX);
+    for (Map.Entry<String, String> entry : sessionValues.entrySet()) {
+      sb.append(entry.getKey().length()).append(':').append(entry.getKey());
+      sb.append(entry.getValue().length()).append(':').append(entry.getValue());
+    }
+    return sb.toString();
+  }
+
+  static Map<String, String> decodeReadSessionValues(String encoded) {
+    if (encoded == null || !encoded.startsWith(READ_SESSION_VALUES_PREFIX)) {
+      throw new IllegalArgumentException("Malformed read session values snapshot");
+    }
+    Map<String, String> values = new LinkedHashMap<>();
+    int pos = READ_SESSION_VALUES_PREFIX.length();
+    while (pos < encoded.length()) {
+      int kColon = encoded.indexOf(':', pos);
+      if (kColon < 0) {
+        throw new IllegalArgumentException("Malformed read session values snapshot");
+      }
+      int kLen;
+      try {
+        kLen = Integer.parseInt(encoded.substring(pos, kColon));
+      } catch (NumberFormatException e) {
+        throw new IllegalArgumentException("Malformed read session values snapshot", e);
+      }
+      int kStart = kColon + 1;
+      int kEnd = kStart + kLen;
+      if (kLen < 0 || kEnd > encoded.length()) {
+        throw new IllegalArgumentException("Malformed read session values snapshot");
+      }
+      String key = encoded.substring(kStart, kEnd);
+      if (!isReadOnlyCoveredKey(key)) {
+        throw new IllegalArgumentException("Unexpected key in read session values snapshot");
+      }
+      pos = kEnd;
+      int vColon = encoded.indexOf(':', pos);
+      if (vColon < 0) {
+        throw new IllegalArgumentException("Malformed read session values snapshot");
+      }
+      int vLen;
+      try {
+        vLen = Integer.parseInt(encoded.substring(pos, vColon));
+      } catch (NumberFormatException e) {
+        throw new IllegalArgumentException("Malformed read session values snapshot", e);
+      }
+      int vStart = vColon + 1;
+      int vEnd = vStart + vLen;
+      if (vLen < 0 || vEnd > encoded.length()) {
+        throw new IllegalArgumentException("Malformed read session values snapshot");
+      }
+      String val = encoded.substring(vStart, vEnd);
+      values.put(key, val);
+      pos = vEnd;
+    }
+    return values;
+  }
+
+  /**
+   * Unsets every key in {@code jobConf} matching {@link #READ_ONLY_COVERED_KEYS} (in any casing)
+   * and restores the exact raw entries from {@code encodedSnapshot}.
+   */
+  public static void restoreReadSessionValues(Configuration jobConf, String encodedSnapshot) {
+    Map<String, String> sessionValues = decodeReadSessionValues(encodedSnapshot);
+    List<String> keysToUnset = new ArrayList<>();
+    for (Map.Entry<String, String> entry : jobConf) {
+      if (isReadOnlyCoveredKey(entry.getKey())) {
+        keysToUnset.add(entry.getKey());
+      }
+    }
+    for (String key : keysToUnset) {
+      jobConf.unset(key);
+    }
+    for (Map.Entry<String, String> entry : sessionValues.entrySet()) {
+      jobConf.set(entry.getKey(), entry.getValue());
+    }
+  }
 
   static boolean isCovered(String key, Scope scope) {
     if (key == null) {

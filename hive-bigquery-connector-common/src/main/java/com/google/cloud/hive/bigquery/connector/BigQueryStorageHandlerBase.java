@@ -425,6 +425,14 @@ public abstract class BigQueryStorageHandlerBase
       jobProperties.put(
           CredentialsDigest.READ_DIGEST_KEY,
           CredentialsDigest.compute(digestConf, tableProperties, CredentialsDigest.Scope.READ));
+      if (!StorageHandlerCheck.usesJobSecrets()) {
+        // On Hive 1 and 2 (no job secrets), store the pre-overlay read session snapshot in
+        // jobProperties so MR split computation can restore newjob after this table's splits.
+        // On Hive 3 this snapshot is stored in jobSecrets instead.
+        jobProperties.put(
+            CredentialsDigest.READ_SESSION_VALUES_KEY,
+            CredentialsDigest.encodeReadSessionValues(conf));
+      }
     }
     // Special case for HCatalog: HCatalog puts InputJobInfo in tableDesc.getJobProperties()
     // in-process (table properties can't populate TableDesc.jobProperties, and the key is a denied
@@ -445,6 +453,7 @@ public abstract class BigQueryStorageHandlerBase
                 && !trimmedProperty.equals(CredentialsDigest.SPLIT_CLAIM_KEY)
                 && !trimmedProperty.equals(CredentialsDigest.SPLIT_DIGEST_KEY)
                 && !trimmedProperty.equals(CredentialsDigest.HCAT_INPUT_MARKER_KEY)
+                && !trimmedProperty.equals(CredentialsDigest.READ_SESSION_VALUES_KEY)
                 && !trimmedProperty.equals(TableScanDesc.FILTER_EXPR_CONF_STR)) {
               jobProperties.put(property, tableProperties.getProperty(property));
             }

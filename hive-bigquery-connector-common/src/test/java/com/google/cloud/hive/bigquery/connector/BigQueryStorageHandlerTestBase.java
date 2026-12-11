@@ -167,6 +167,11 @@ public abstract class BigQueryStorageHandlerTestBase {
     if (!HiveCompat.getInstance().canDeserializeInputJobInfoInConfigure()) {
       expected.put(CredentialsDigest.HCAT_INPUT_MARKER_KEY, "false");
     }
+    if (!StorageHandlerCheck.usesJobSecrets()) {
+      expected.put(
+          CredentialsDigest.READ_SESSION_VALUES_KEY,
+          CredentialsDigest.encodeReadSessionValues(storageHandler.getConf()));
+    }
     assertThat(jobProperties).containsExactlyEntriesIn(expected);
   }
 
@@ -191,6 +196,11 @@ public abstract class BigQueryStorageHandlerTestBase {
             CredentialsDigest.Scope.READ));
     if (!HiveCompat.getInstance().canDeserializeInputJobInfoInConfigure()) {
       expected.put(CredentialsDigest.HCAT_INPUT_MARKER_KEY, "false");
+    }
+    if (!StorageHandlerCheck.usesJobSecrets()) {
+      expected.put(
+          CredentialsDigest.READ_SESSION_VALUES_KEY,
+          CredentialsDigest.encodeReadSessionValues(storageHandler.getConf()));
     }
     assertThat(jobProperties).containsExactlyEntriesIn(expected);
   }

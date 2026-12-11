@@ -339,7 +339,7 @@ public class StorageHandlerCheckJobSecretsTest {
     hiveSiteOverrides.put("fs.gs.block.size", "134217728");
     Map<String, String> secrets =
         StorageHandlerCheck.createReadJobSecrets(compileTimeConf, null, hiveSiteOverrides);
-    assertEquals(3, secrets.size());
+    assertEquals(4, secrets.size());
 
     // Split conf gets the hive-site overrides -> matches SPLIT_DIGEST_KEY and consumes it
     JobConf splitConf = new JobConf(compileTimeConf);
@@ -378,5 +378,140 @@ public class StorageHandlerCheckJobSecretsTest {
     assertEquals(
         secrets.get(CredentialsDigest.READ_DIGEST_KEY),
         secrets.get(CredentialsDigest.SPLIT_DIGEST_KEY));
+  }
+
+  @Test
+  public void testMrMultiTableViewThenTableRestoresSessionReadValues() {
+    // Session conf for an MR map work with viewsEnabled=false.
+    JobConf sessionConf = new JobConf(false);
+    sessionConf.set("hive.execution.engine", "mr");
+    sessionConf.set("hive.exec.plan", "/tmp/fake-plan");
+    // Fail fast offline when BigQuery client builds, after checkAndClaimSplitConf succeeds.
+    sessionConf.set("bq.access.token.provider.fqcn", "com.example.DoesNotExist");
+    sessionConf.set("viewsEnabled", "false");
+
+    // Table 1: a BigQuery view with table-level view/materialization properties (including
+    // mixed/upper-case variant).
+    java.util.Properties viewProps = new java.util.Properties();
+    viewProps.setProperty("viewsEnabled", "true");
+    viewProps.setProperty("VIEWSENABLED", "true");
+    viewProps.setProperty("materializationDataset", "view_ds");
+    Map<String, String> viewJobProps = new java.util.HashMap<>();
+    CredentialsDigest.pinReadTableProperties(viewProps, viewJobProps);
+    Map<String, String> viewSecrets =
+        StorageHandlerCheck.createReadJobSecrets(sessionConf, viewProps);
+
+    // Table 2: a regular BigQuery table with no view properties.
+    java.util.Properties tableProps = new java.util.Properties();
+    Map<String, String> tableSecrets =
+        StorageHandlerCheck.createReadJobSecrets(sessionConf, tableProps);
+
+    // HiveInputFormat.getSplits reuses one JobConf (newjob) across both tables.
+    JobConf sharedNewJob = new JobConf(sessionConf);
+    for (Map.Entry<String, String> e : viewJobProps.entrySet()) {
+      sharedNewJob.set(e.getKey(), e.getValue());
+    }
+    addJobSecrets(sharedNewJob, viewSecrets);
+    BigQueryInputFormat inputFormat = new BigQueryInputFormat();
+    assertThrows(RuntimeException.class, () -> inputFormat.getSplits(sharedNewJob, 1));
+
+    // After Table 1's getSplits returns, Table 1's view properties must have been restored back
+    // to the HS2 session values so Table 2's checkAndClaimSplitConf succeeds.
+    assertEquals("false", sharedNewJob.get("viewsEnabled"));
+    assertNull(sharedNewJob.get("VIEWSENABLED"));
+    assertNull(sharedNewJob.get("materializationDataset"));
+    assertNull(
+        sharedNewJob
+            .getCredentials()
+            .getSecretKey(new Text(CredentialsDigest.READ_SESSION_VALUES_KEY)));
+
+    addJobSecrets(sharedNewJob, tableSecrets);
+    StorageHandlerCheck.checkAndClaimSplitConf(sharedNewJob);
+  }
+
+  @Test
+  public void testMrMultiTableView1ThenView2WithFewerKeysRestoresSessionValues() {
+    JobConf sessionConf = new JobConf(false);
+    sessionConf.set("hive.execution.engine", "mr");
+    sessionConf.set("hive.exec.plan", "/tmp/fake-plan");
+    sessionConf.set("bq.access.token.provider.fqcn", "com.example.DoesNotExist");
+
+    java.util.Properties view1Props = new java.util.Properties();
+    view1Props.setProperty("viewsEnabled", "true");
+    view1Props.setProperty("materializationProject", "proj1");
+    view1Props.setProperty("materializationDataset", "ds1");
+    Map<String, String> view1JobProps = new java.util.HashMap<>();
+    CredentialsDigest.pinReadTableProperties(view1Props, view1JobProps);
+    Map<String, String> view1Secrets =
+        StorageHandlerCheck.createReadJobSecrets(sessionConf, view1Props);
+
+    java.util.Properties view2Props = new java.util.Properties();
+    view2Props.setProperty("viewsEnabled", "true");
+    Map<String, String> view2JobProps = new java.util.HashMap<>();
+    CredentialsDigest.pinReadTableProperties(view2Props, view2JobProps);
+    Map<String, String> view2Secrets =
+        StorageHandlerCheck.createReadJobSecrets(sessionConf, view2Props);
+
+    JobConf sharedNewJob = new JobConf(sessionConf);
+    view1JobProps.forEach(sharedNewJob::set);
+    addJobSecrets(sharedNewJob, view1Secrets);
+    BigQueryInputFormat inputFormat = new BigQueryInputFormat();
+    assertThrows(RuntimeException.class, () -> inputFormat.getSplits(sharedNewJob, 1));
+
+    // View 1's materializationProject/materializationDataset must be cleared before View 2 runs
+    assertNull(sharedNewJob.get("materializationProject"));
+    assertNull(sharedNewJob.get("materializationDataset"));
+    assertNull(sharedNewJob.get("viewsEnabled"));
+
+    view2JobProps.forEach(sharedNewJob::set);
+    addJobSecrets(sharedNewJob, view2Secrets);
+    StorageHandlerCheck.checkAndClaimSplitConf(sharedNewJob);
+  }
+
+  @Test
+  public void testFetchTaskDoesNotMutateJobConfDuringGetSplits() {
+    // FetchOperator has no hive.exec.plan (isMrJob == false) and reuses the same JobConf for
+    // getRecordReader after getSplits.
+    JobConf sessionConf = new JobConf(false);
+    sessionConf.set("hive.execution.engine", "mr");
+    sessionConf.set("bq.access.token.provider.fqcn", "com.example.DoesNotExist");
+    sessionConf.set("viewsEnabled", "false");
+
+    java.util.Properties viewProps = new java.util.Properties();
+    viewProps.setProperty("viewsEnabled", "true");
+    viewProps.setProperty("materializationDataset", "view_ds");
+    Map<String, String> viewJobProps = new java.util.HashMap<>();
+    CredentialsDigest.pinReadTableProperties(viewProps, viewJobProps);
+    Map<String, String> viewSecrets =
+        StorageHandlerCheck.createReadJobSecrets(sessionConf, viewProps);
+
+    JobConf fetchJobConf = new JobConf(sessionConf);
+    viewJobProps.forEach(fetchJobConf::set);
+    addJobSecrets(fetchJobConf, viewSecrets);
+
+    assertThrows(
+        RuntimeException.class, () -> new BigQueryInputFormat().getSplits(fetchJobConf, 1));
+    // Fetch JobConf must retain the view's properties so getRecordReader still verifies!
+    assertEquals("true", fetchJobConf.get("viewsEnabled"));
+    assertEquals("view_ds", fetchJobConf.get("materializationDataset"));
+    StorageHandlerCheck.checkReadCredentialsDigest(fetchJobConf);
+  }
+
+  @Test
+  public void testNativeTableBeforeBigQueryTableStillFailsOnMr() {
+    JobConf sessionConf = new JobConf(false);
+    sessionConf.set("hive.execution.engine", "mr");
+    sessionConf.set("hive.exec.plan", "/tmp/fake-plan");
+    Map<String, String> bqSecrets = StorageHandlerCheck.createReadJobSecrets(sessionConf, null);
+
+    // An attacker native table ran before the BigQuery table (it never invokes
+    // BigQueryInputFormat.getSplits, so its leaked properties remain on sharedNewJob).
+    JobConf sharedNewJob = new JobConf(sessionConf);
+    sharedNewJob.set("viewsEnabled", "true");
+    sharedNewJob.set("materializationDataset", "attacker_ds");
+    addJobSecrets(sharedNewJob, bqSecrets);
+
+    assertThrows(
+        IllegalArgumentException.class, () -> new BigQueryInputFormat().getSplits(sharedNewJob, 1));
   }
 }

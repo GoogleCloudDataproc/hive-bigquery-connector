@@ -339,6 +339,49 @@ public class CredentialsDigestTest {
     assertTrue(TablePropertiesValidator.isDenied(CredentialsDigest.READ_DIGEST_KEY));
     assertTrue(TablePropertiesValidator.isDenied(CredentialsDigest.SPLIT_CLAIM_KEY));
     assertTrue(TablePropertiesValidator.isDenied(CredentialsDigest.SPLIT_DIGEST_KEY));
+    assertTrue(TablePropertiesValidator.isDenied(CredentialsDigest.HCAT_INPUT_MARKER_KEY));
+    assertTrue(TablePropertiesValidator.isDenied(CredentialsDigest.READ_SESSION_VALUES_KEY));
+  }
+
+  @Test
+  public void testEncodeAndRestoreReadSessionValues() {
+    // Empty snapshot is non-empty ("v1;") so it is distinct from an absent secret
+    assertEquals("v1;", CredentialsDigest.encodeReadSessionValues(conf("bq.table", "p.d.t")));
+
+    // Raw values (including ${...} references) and exact key casing are preserved
+    Configuration session =
+        conf(
+            "viewsEnabled",
+            "${my.views.flag}",
+            "my.views.flag",
+            "false",
+            "materializationDataset",
+            "session_ds",
+            "bq.access.token",
+            "secret");
+    String encoded = CredentialsDigest.encodeReadSessionValues(session);
+    assertFalse(encoded.contains("secret"));
+
+    Configuration dirty = new Configuration(session);
+    dirty.set("viewsEnabled", "true");
+    dirty.set("VIEWSENABLED", "true");
+    dirty.set("materializationDataset", "view_ds");
+    dirty.set("materializationProject", "view_proj");
+
+    CredentialsDigest.restoreReadSessionValues(dirty, encoded);
+    assertEquals("${my.views.flag}", dirty.getRaw("viewsEnabled"));
+    assertEquals("false", dirty.get("viewsEnabled"));
+    assertEquals("session_ds", dirty.get("materializationDataset"));
+    assertEquals(null, dirty.get("VIEWSENABLED"));
+    assertEquals(null, dirty.get("materializationProject"));
+    assertEquals("secret", dirty.get("bq.access.token"));
+
+    // Malformed or unexpected-key snapshots are rejected
+    assertThrows(
+        IllegalArgumentException.class, () -> CredentialsDigest.decodeReadSessionValues("bad"));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> CredentialsDigest.decodeReadSessionValues("v1;15:bq.access.token4:evil"));
   }
 
   @Test

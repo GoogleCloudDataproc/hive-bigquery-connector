@@ -238,6 +238,9 @@ public final class StorageHandlerCheck {
     String taskDigest =
         CredentialsDigest.compute(compileTimeConf, tableProperties, CredentialsDigest.Scope.READ);
     secrets.put(CredentialsDigest.READ_DIGEST_KEY, taskDigest);
+    secrets.put(
+        CredentialsDigest.READ_SESSION_VALUES_KEY,
+        CredentialsDigest.encodeReadSessionValues(compileTimeConf));
     if (splitConfOverrides != null && !splitConfOverrides.isEmpty()) {
       Configuration splitConf = new Configuration(compileTimeConf);
       for (Map.Entry<String, String> entry : splitConfOverrides.entrySet()) {
@@ -252,6 +255,28 @@ public final class StorageHandlerCheck {
       secrets.put(CredentialsDigest.SPLIT_DIGEST_KEY, splitDigest);
     }
     return secrets;
+  }
+
+  /**
+   * Restores the pre-overlay HS2 session values for read-only covered keys on MapReduce's shared
+   * {@code newjob} after split computation, and removes the snapshot key.
+   */
+  public static void restoreMrReadSessionValues(JobConf jobConf) {
+    String encoded;
+    if (usesJobSecrets()) {
+      encoded = getSecret(jobConf, CredentialsDigest.READ_SESSION_VALUES_KEY);
+      if (jobConf.getCredentials() != null) {
+        jobConf
+            .getCredentials()
+            .removeSecretKey(new Text(CredentialsDigest.READ_SESSION_VALUES_KEY));
+      }
+    } else {
+      encoded = jobConf.getRaw(CredentialsDigest.READ_SESSION_VALUES_KEY);
+      jobConf.unset(CredentialsDigest.READ_SESSION_VALUES_KEY);
+    }
+    if (encoded != null) {
+      CredentialsDigest.restoreReadSessionValues(jobConf, encoded);
+    }
   }
 
   private static Boolean usesJobSecretsForTesting = null;
