@@ -29,6 +29,8 @@ readonly HIVE2_PROFILE="hive2-generic"
 readonly HIVE3_PROFILE="hive3-generic"
 readonly HIVE2_SHADED_DEPS="shaded-deps-hive2.3.9-hadoop2.10.2"
 readonly HIVE3_SHADED_DEPS="shaded-deps-hive3.1.2-hadoop2.10.2"
+readonly HIVE2_CONNECTOR="hive-2-bigquery-connector"
+readonly HIVE3_CONNECTOR="hive-3-bigquery-connector"
 readonly MVN="./mvnw -B -e -Dmaven.repo.local=/workspace/.repository"
 
 export TEST_BUCKET=dataproc-integ-tests
@@ -48,10 +50,11 @@ case "$ACTION" in
   build)
     # Install all modules for Hive 1
     $MVN install -DskipTests -P"${HIVE1_PROFILE}"
-    # Install the shaded dependencies for Hive 2 (all the other shaded & parent modules have already been installed with the previous command)
-    $MVN install -DskipTests -P"${HIVE2_PROFILE}" -pl ${HIVE2_SHADED_DEPS}
-    # Install the shaded dependencies for Hive 3 (all the other shaded & parent modules have already been installed with the previous command)
-    $MVN install -DskipTests -P"${HIVE3_PROFILE}" -pl ${HIVE3_SHADED_DEPS}
+    # Install the shaded dependencies and the connector for Hive 2 (all the other shaded & parent modules have already been installed with the previous command).
+    # The later unittest/integrationtest steps call surefire/failsafe directly, so they only find tests in modules compiled here.
+    $MVN install -DskipTests -P"${HIVE2_PROFILE}" -pl "${HIVE2_SHADED_DEPS},${HIVE2_CONNECTOR}"
+    # Install the shaded dependencies and the connector for Hive 3 (all the other shaded & parent modules have already been installed with the previous command)
+    $MVN install -DskipTests -P"${HIVE3_PROFILE}" -pl "${HIVE3_SHADED_DEPS},${HIVE3_CONNECTOR}"
     exit
     ;;
 

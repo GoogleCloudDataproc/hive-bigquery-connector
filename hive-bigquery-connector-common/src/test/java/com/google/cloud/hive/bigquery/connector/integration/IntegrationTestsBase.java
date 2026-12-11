@@ -38,6 +38,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.UUID;
 import java.util.stream.Stream;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.text.StrSubstitutor;
@@ -143,7 +144,10 @@ public abstract class IntegrationTestsBase {
     System.getProperties()
         .setProperty(HiveConf.ConfVars.HIVE_VECTORIZATION_ENABLED.varname, "true");
     String timestamp = new SimpleDateFormat("yyyyMMddHHmmss").format(new Date());
-    this.tempGcsDir = TEMP_GCS_DIR_PREFIX + timestamp;
+    // The presubmit runs the Hive 1, 2, and 3 integration tests in parallel against the same
+    // bucket, and they reach the same tests within the same second, so the timestamp alone
+    // isn't unique.
+    this.tempGcsDir = TEMP_GCS_DIR_PREFIX + timestamp + "-" + UUID.randomUUID();
   }
 
   @AfterEach
