@@ -158,7 +158,8 @@ public final class CredentialsDigest {
       ImmutableSet.of("bq.temp.gcs.path", "bq.write.method", "bq.write.at.least.once");
 
   /**
-   * File system implementation classes, for example fs.gs.impl (but not fs.gs.impl.disable.cache).
+   * File system implementation classes, for example fs.gs.impl (but not
+   * fs.hdfs.impl.disable.cache).
    */
   private static final Pattern FS_IMPL_KEY =
       Pattern.compile("^fs\\.(abstractfilesystem\\.)?[^.]+\\.impl$");

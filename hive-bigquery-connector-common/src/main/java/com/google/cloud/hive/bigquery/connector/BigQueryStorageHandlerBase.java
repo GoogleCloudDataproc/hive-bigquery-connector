@@ -145,19 +145,24 @@ public abstract class BigQueryStorageHandlerBase
   /** Note: This function does not get called when using HCatalog. */
   @Override
   public void configureJobConf(TableDesc tableDesc, JobConf jobConf) {
+    // Hive calls configureJobConf for both input and output tables in a job. Only
+    // configureOutputJobProperties records DIGEST_KEY on tableDesc's job properties, so checking
+    // for it ensures input tables never attach BigQueryOutputCommitter or register themselves in
+    // bq.output.tables (even after an earlier write in the same session).
+    boolean isBigQueryOutputTable =
+        tableDesc != null
+            && tableDesc.getJobProperties() != null
+            && tableDesc.getJobProperties().containsKey(CredentialsDigest.DIGEST_KEY);
+    if (!isBigQueryOutputTable) {
+      return;
+    }
     String engine = HiveConf.getVar(conf, HiveConf.ConfVars.HIVE_EXECUTION_ENGINE).toLowerCase();
     if ((engine.equals("tez") && HiveUtils.enableCommitterInTez(conf))) {
       // This version of Hive enables tez committer HIVE-24629
       conf.set(HiveBigQueryConfig.HADOOP_COMMITTER_CLASS_KEY, NoOpCommitter.class.getName());
     } else if (engine.equals("mr")) {
-      if (conf.get(HiveBigQueryConfig.THIS_IS_AN_OUTPUT_JOB, "false").equals("true")) {
-        // Only set the OutputCommitter class if we're dealing with an actual output job,
-        // i.e. where data gets written to BigQuery. Otherwise, the "mr" engine will call
-        // the OutputCommitter.commitJob() method even for some queries
-        // (e.g. "select count(*)") that aren't actually supposed to output data.
-        jobConf.set(
-            HiveBigQueryConfig.HADOOP_COMMITTER_CLASS_KEY, BigQueryOutputCommitter.class.getName());
-      }
+      jobConf.set(
+          HiveBigQueryConfig.HADOOP_COMMITTER_CLASS_KEY, BigQueryOutputCommitter.class.getName());
     }
     // Keep track of the table so we can properly clean things up later in the output committer
     registerOutputTable(tableDesc);
@@ -318,12 +323,6 @@ public abstract class BigQueryStorageHandlerBase
       // This appears to be the case when HCatalog configures the OutputCommitter.
       conf.set("name", (String) tableDesc.getProperties().get("name"));
       return;
-    }
-
-    String engine = HiveConf.getVar(conf, HiveConf.ConfVars.HIVE_EXECUTION_ENGINE).toLowerCase();
-    if (engine.equals("mr")) {
-      // A workaround for mr mode, as MapRedTask.execute resets mapred.output.committer.class
-      conf.set(HiveBigQueryConfig.THIS_IS_AN_OUTPUT_JOB, "true");
     }
 
     // Figure out the Hive table's corresponding BigQuery schema

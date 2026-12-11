@@ -16,7 +16,6 @@
 package com.google.cloud.hive.bigquery.connector.output;
 
 import com.google.cloud.hive.bigquery.connector.StorageHandlerCheck;
-import com.google.cloud.hive.bigquery.connector.config.CredentialsDigest;
 import java.io.IOException;
 import org.apache.hadoop.mapred.JobContext;
 import org.apache.hadoop.mapred.OutputCommitter;
@@ -33,23 +32,11 @@ public class BigQueryOutputCommitter extends OutputCommitter {
   // when Hive submits the job, it checks the output specs of every table the job writes, which
   // copies each output table's properties into the job configuration where they aren't set yet. So
   // another output table of the same query can set credential settings there. The output table's
-  // credentials digest job property always wins over those copies, so it's checked first.
-  //
-  // The storage handler can also set this committer on MapReduce jobs that only read BigQuery
-  // tables, because the flag that marks output jobs stays on its configuration (for example, the
-  // first stage of an INSERT ... SELECT with a JOIN). Those jobs have no output table digest and
-  // nothing for the connector to commit or clean up.
-
-  private static boolean hasBigQueryOutput(JobContext jobContext) {
-    return jobContext.getJobConf().getRaw(CredentialsDigest.DIGEST_KEY) != null;
-  }
+  // credentials digest job property always wins over those copies, so commitJob fails closed unless
+  // it is present and matches, while abortJob skips connector cleanup if it is missing or changed.
 
   @Override
   public void commitJob(JobContext jobContext) throws IOException {
-    if (!hasBigQueryOutput(jobContext)) {
-      super.commitJob(jobContext);
-      return;
-    }
     StorageHandlerCheck.checkWriteCredentialsDigest(jobContext.getJobConf());
     OutputCommitterUtils.commitJob(jobContext.getJobConf());
     super.commitJob(jobContext);
@@ -57,10 +44,6 @@ public class BigQueryOutputCommitter extends OutputCommitter {
 
   @Override
   public void abortJob(JobContext jobContext, int status) throws IOException {
-    if (!hasBigQueryOutput(jobContext)) {
-      super.abortJob(jobContext, status);
-      return;
-    }
     try {
       StorageHandlerCheck.checkWriteCredentialsDigest(jobContext.getJobConf());
     } catch (IllegalArgumentException e) {

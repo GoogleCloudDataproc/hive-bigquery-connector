@@ -18,6 +18,7 @@ package com.google.cloud.hive.bigquery.connector.output;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import com.google.cloud.hive.bigquery.connector.StorageHandlerCheck;
 import com.google.cloud.hive.bigquery.connector.config.CredentialsDigest;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -102,18 +103,35 @@ public class BigQueryOutputCommitterTest {
   }
 
   /**
-   * A MapReduce job that only reads BigQuery tables can get this committer. It has no output table
-   * digest, and committing or aborting it must not fail.
+   * Committing without a write credentials digest must fail closed instead of silently skipping
+   * BigQuery commit (which would hide missing digests or allow a misconfigured job to appear to
+   * succeed).
    */
   @Test
-  public void testJobWithoutBigQueryOutputIsCommittedAndAborted() throws Exception {
+  public void testCommitJobFailsClosedWhenDigestIsMissing() {
     JobConf conf = new JobConf(false);
     conf.set("fs.gs.storage.root.url", "https://example.invalid/");
-    // Would make the connector's commit and cleanup fail if they ran: they read the job details of
-    // this output table
     conf.set("bq.output.tables", "default.bq_table");
     conf.set("name", "default.bq_table");
-    new BigQueryOutputCommitter().commitJob(new JobContextImpl(conf, new JobID()));
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> new BigQueryOutputCommitter().commitJob(new JobContextImpl(conf, new JobID())));
+    assertEquals(StorageHandlerCheck.errorMessage(), e.getMessage());
+  }
+
+  /**
+   * Aborting when the digest is missing must skip connector cleanup cleanly so the original job
+   * failure is preserved.
+   */
+  @Test
+  public void testAbortJobSkipsCleanupWhenDigestIsMissing() throws Exception {
+    JobConf conf = new JobConf(false);
+    conf.set("fs.gs.storage.root.url", "https://example.invalid/");
+    // Would make the connector's cleanup fail if it ran: it reads the job details of this output
+    // table
+    conf.set("bq.output.tables", "default.bq_table");
+    conf.set("name", "default.bq_table");
     new BigQueryOutputCommitter().abortJob(new JobContextImpl(conf, new JobID()), 1);
   }
 }

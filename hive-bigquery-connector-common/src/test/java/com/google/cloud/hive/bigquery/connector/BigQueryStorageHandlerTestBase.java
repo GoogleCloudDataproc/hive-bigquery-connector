@@ -19,8 +19,11 @@ import static com.google.common.truth.Truth.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.google.cloud.hive.bigquery.connector.config.CredentialsDigest;
+import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConfig;
 import com.google.cloud.hive.bigquery.connector.input.BigQueryInputFormat;
+import com.google.cloud.hive.bigquery.connector.output.BigQueryOutputCommitter;
 import com.google.cloud.hive.bigquery.connector.output.BigQueryOutputFormat;
+import java.io.FileNotFoundException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -35,6 +38,8 @@ import org.apache.hadoop.hive.ql.exec.Utilities;
 import org.apache.hadoop.hive.ql.plan.TableDesc;
 import org.apache.hadoop.hive.ql.plan.TableScanDesc;
 import org.apache.hadoop.mapred.JobConf;
+import org.apache.hadoop.mapred.JobContextImpl;
+import org.apache.hadoop.mapreduce.JobID;
 import org.apache.hive.hcatalog.common.HCatConstants;
 import org.apache.hive.hcatalog.common.HCatUtil;
 import org.apache.hive.hcatalog.mapreduce.HCatalogJobInfoTestFactory;
@@ -430,6 +435,85 @@ public abstract class BigQueryStorageHandlerTestBase {
     assertThrows(
         IllegalArgumentException.class,
         () -> storageHandler.configureInputJobProperties(paddedEmpty, new HashMap<>()));
+  }
+
+  @Test
+  public void testConfigureJobConfSkipsInputTableEvenWhenOutputFlagSet() {
+    BigQueryStorageHandlerBase storageHandler = createStorageHandler();
+    Configuration sessionConf = new Configuration(false);
+    sessionConf.set("hive.execution.engine", "mr");
+    // Even if a prior session property set THIS_IS_AN_OUTPUT_JOB, input tables must never attach
+    // BigQueryOutputCommitter or register themselves in bq.output.tables.
+    sessionConf.set(HiveBigQueryConfig.THIS_IS_AN_OUTPUT_JOB, "true");
+    storageHandler.setConf(sessionConf);
+
+    TableDesc inputTable = createTableDesc();
+    Map<String, String> inputJobProps = new HashMap<>();
+    storageHandler.configureInputJobProperties(inputTable, inputJobProps);
+    inputTable.setJobProperties(inputJobProps);
+
+    JobConf jobConf = new JobConf(false);
+    storageHandler.configureJobConf(inputTable, jobConf);
+    assertThat(jobConf.get(HiveBigQueryConfig.HADOOP_COMMITTER_CLASS_KEY)).isNull();
+    assertThat(storageHandler.getConf().get(HiveBigQueryConfig.OUTPUT_TABLES_KEY)).isNull();
+
+    // Also a no-op when TableDesc has no jobProperties.
+    TableDesc bareTable = createTableDesc();
+    storageHandler.configureJobConf(bareTable, jobConf);
+    assertThat(jobConf.get(HiveBigQueryConfig.HADOOP_COMMITTER_CLASS_KEY)).isNull();
+    assertThat(storageHandler.getConf().get(HiveBigQueryConfig.OUTPUT_TABLES_KEY)).isNull();
+  }
+
+  @Test
+  public void testConfigureJobConfConfiguresCommitterForBigQueryOutputTable() {
+    BigQueryStorageHandlerBase storageHandler = createStorageHandler();
+    Configuration sessionConf = new Configuration(false);
+    sessionConf.set("hive.execution.engine", "mr");
+    // Notice THIS_IS_AN_OUTPUT_JOB is NOT set: DIGEST_KEY in tableDesc.getJobProperties() gates it.
+    storageHandler.setConf(sessionConf);
+
+    TableDesc outputTable = createTableDesc();
+    Map<String, String> outputJobProps = new HashMap<>();
+    outputJobProps.put(
+        CredentialsDigest.DIGEST_KEY,
+        CredentialsDigest.compute(sessionConf, CredentialsDigest.Scope.WRITE));
+    outputTable.setJobProperties(outputJobProps);
+
+    JobConf jobConf = new JobConf(false);
+    storageHandler.configureJobConf(outputTable, jobConf);
+    assertThat(jobConf.get(HiveBigQueryConfig.HADOOP_COMMITTER_CLASS_KEY))
+        .isEqualTo(BigQueryOutputCommitter.class.getName());
+    assertThat(storageHandler.getConf().get(HiveBigQueryConfig.OUTPUT_TABLES_KEY))
+        .isEqualTo("default.mytable");
+  }
+
+  @Test
+  public void testHCatalogOutputCommitterConfigureSetsDigestForFailClosedCommit() {
+    // Simulates HCatalog's two-pass configureOutputStorageHandler when configuring the committer
+    // (HCAT_OUTPUT_ID_HASH set, HCAT_OUTPUT_SCHEMA null): configureOutputJobProperties must still
+    // record DIGEST_KEY in jobProperties before returning early so fail-closed commitJob passes
+    // digest verification once HCatalog copies jobProperties into conf.
+    BigQueryStorageHandlerBase storageHandler = createStorageHandler();
+    JobConf hcatConf = new JobConf(false);
+    hcatConf.set("fs.defaultFS", "file:///");
+    hcatConf.set("hadoop.tmp.dir", "/tmp");
+    hcatConf.set("hive.query.id", "q_hcat_commit");
+    hcatConf.set("mapreduce.lib.hcatoutput.id", "123");
+    storageHandler.setConf(hcatConf);
+
+    TableDesc tableDesc = createTableDesc();
+    Map<String, String> jobProperties = new HashMap<>();
+    storageHandler.configureOutputJobProperties(tableDesc, jobProperties);
+    jobProperties.forEach(hcatConf::set);
+
+    // Must not fail with IllegalArgumentException (missing/mismatched digest); advances to reading
+    // job-details.json for default.mytable (which doesn't exist in this unit test).
+    FileNotFoundException e =
+        assertThrows(
+            FileNotFoundException.class,
+            () ->
+                new BigQueryOutputCommitter().commitJob(new JobContextImpl(hcatConf, new JobID())));
+    assertThat(e.getMessage()).contains("default.mytable");
   }
 
   private static void copyTableJobPropertiesToConf(TableDesc tableDesc, JobConf jobConf)
