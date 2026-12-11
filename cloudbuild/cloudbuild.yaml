@@ -85,4 +85,4 @@ steps:
 timeout: 10800s
 
 options:
-  machineType: 'N1_HIGHCPU_32'
+  machineType: 'E2_HIGHCPU_32'
