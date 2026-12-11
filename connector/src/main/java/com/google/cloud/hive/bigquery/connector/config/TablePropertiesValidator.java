@@ -15,6 +15,7 @@
  */
 package com.google.cloud.hive.bigquery.connector.config;
 
+import com.google.cloud.hive.bigquery.connector.StorageHandlerCheck;
 import com.google.common.collect.ImmutableSet;
 import java.util.HashMap;
 import java.util.Locale;
@@ -69,6 +70,7 @@ public final class TablePropertiesValidator {
           CredentialsDigest.READ_DIGEST_KEY,
           CredentialsDigest.READ_SESSION_VALUES_KEY,
           CredentialsDigest.SPLIT_CLAIM_KEY,
+          StorageHandlerCheck.GCS_TOKEN_KEY,
           // Query plan, deserialization, code/JAR loading, hooks, and work-dir path keys
           "hive.exec.plan",
           "hive.rpc.query.plan",

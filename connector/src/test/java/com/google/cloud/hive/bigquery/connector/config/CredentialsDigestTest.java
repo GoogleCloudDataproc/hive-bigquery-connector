@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.google.cloud.hive.bigquery.connector.StorageHandlerCheck;
 import com.google.cloud.hive.bigquery.connector.config.CredentialsDigest.Scope;
 import java.util.HashMap;
 import java.util.Map;
@@ -80,6 +81,9 @@ public class CredentialsDigestTest {
         "fs.gs.storage.http.headers.x",
         "google.cloud.anything",
         "hive.bq.connector.test.hook",
+        "fs.gs.auth.type",
+        "fs.gs.auth.access.token.provider",
+        "fs.gs.auth.access.token.provider.impl",
         "BQ.Access.Token"
       })
   public void testSharedCoveredKeys(String key) {
@@ -121,11 +125,7 @@ public class CredentialsDigestTest {
         "hive.exec.plan",
         "hive.rpc.query.plan",
         "hive.query.id",
-        "hadoop.tmp.dir",
-        // Set by the storage handler itself on job configurations, after compile time
-        "fs.gs.auth.type",
-        "fs.gs.auth.access.token.provider",
-        "fs.gs.auth.access.token.provider.impl"
+        "hadoop.tmp.dir"
       })
   public void testNotCoveredKeys(String key) {
     assertFalse(CredentialsDigest.isCovered(key, Scope.CREDENTIALS));
@@ -140,13 +140,12 @@ public class CredentialsDigestTest {
     assertEquals(
         digest,
         CredentialsDigest.compute(
-            conf(
-                "bq.access.token",
-                "secret",
-                "bq.table",
-                "p.d.t",
-                "fs.gs.auth.type",
-                "ACCESS_TOKEN_PROVIDER"),
+            conf("bq.access.token", "secret", "bq.table", "p.d.t"), Scope.CREDENTIALS));
+    // GCS auth provider settings are covered
+    assertNotEquals(
+        digest,
+        CredentialsDigest.compute(
+            conf("bq.access.token", "secret", "fs.gs.auth.type", "ACCESS_TOKEN_PROVIDER"),
             Scope.CREDENTIALS));
     // Values do
     assertNotEquals(
@@ -316,5 +315,6 @@ public class CredentialsDigestTest {
     assertTrue(TablePropertiesValidator.isDenied(CredentialsDigest.READ_DIGEST_KEY));
     assertTrue(TablePropertiesValidator.isDenied(CredentialsDigest.READ_SESSION_VALUES_KEY));
     assertTrue(TablePropertiesValidator.isDenied(CredentialsDigest.SPLIT_CLAIM_KEY));
+    assertTrue(TablePropertiesValidator.isDenied(StorageHandlerCheck.GCS_TOKEN_KEY));
   }
 }

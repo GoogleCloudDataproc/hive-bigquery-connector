@@ -661,7 +661,7 @@ case and leading or trailing whitespace:
 * The connector's internal keys `bq.output.tables`, `bq.create.tables`,
   `...this.is.an.output.job...`, `bq.connector.query.id`, `hcat.output.schema`,
   `bq.connector.credentials.digest`, `bq.connector.read.digest`, `bq.connector.read.session.values`,
-  and `bq.connector.split.claim`.
+  `bq.connector.split.claim`, and `bq.connector.gcs.token`.
 * Hive and Hadoop plan, hook, committer, serialization, and path keys: `hive.exec.plan`,
   `hive.rpc.query.plan`, `has.map.work`, `has.reduce.work`, `sarg.pushdown`, `hive.aux.jars.path`,
   `hive.reloadable.aux.jars.path`, `hive.jar.path`, `hive.jar.directory`, `hive.exec.pre.hooks`,

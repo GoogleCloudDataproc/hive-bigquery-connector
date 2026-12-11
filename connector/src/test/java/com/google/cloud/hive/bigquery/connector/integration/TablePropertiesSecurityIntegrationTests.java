@@ -379,12 +379,6 @@ public class TablePropertiesSecurityIntegrationTests extends IntegrationTestsBas
         true);
   }
 
-  static void assertStorageHandlerRequired(Throwable e) {
-    String messages = allMessages(e);
-    assertTrue(messages.contains(STORAGE_HANDLER_REQUIRED), messages);
-    assertFalse(messages.contains("com.example.DoesNotExist"), messages);
-  }
-
   @ParameterizedTest
   @MethodSource(EXECUTION_ENGINE)
   public void testNativeTableCannotReadThroughConnector(String engine) throws Exception {
@@ -645,9 +639,9 @@ public class TablePropertiesSecurityIntegrationTests extends IntegrationTestsBas
   }
 
   /**
-   * On MapReduce, the storage handler also sets its committer for stages that only read BigQuery
-   * tables (here, the join stage before the final sort and write). Those stages have no write
-   * digest and must still commit.
+   * On MapReduce, a multi-stage write (here, a join stage before the final sort and BigQuery write)
+   * attaches {@code BigQueryOutputCommitter} only to the stage that writes to BigQuery, leaving
+   * intermediate read-only stages with Hive's default committer so both stages commit cleanly.
    */
   @Test
   public void testMultiStageMapReduceWrite() {

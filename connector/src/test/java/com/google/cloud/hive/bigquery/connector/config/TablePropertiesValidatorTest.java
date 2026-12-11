@@ -58,6 +58,7 @@ public class TablePropertiesValidatorTest {
         "bq.connector.read.digest",
         "bq.connector.read.session.values",
         "bq.connector.split.claim",
+        "bq.connector.gcs.token",
         "bq.work.dir.parent.path",
         "bq.work.dir.name.prefix",
         "fs.gs.storage.root.url",

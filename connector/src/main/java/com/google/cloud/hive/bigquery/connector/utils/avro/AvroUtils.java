@@ -35,13 +35,13 @@ import org.apache.avro.generic.GenericDatumWriter;
 import org.apache.avro.generic.GenericRecord;
 import org.apache.avro.mapred.AvroJob;
 import org.apache.avro.mapred.AvroOutputFormat;
+import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.FSDataOutputStream;
 import org.apache.hadoop.fs.FileSystem;
 import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.hive.serde2.avro.AvroSerDe;
 import org.apache.hadoop.hive.serde2.objectinspector.*;
 import org.apache.hadoop.hive.serde2.objectinspector.primitive.*;
-import org.apache.hadoop.mapred.JobConf;
 
 public class AvroUtils {
 
@@ -196,26 +196,41 @@ public class AvroUtils {
    * job.
    */
   public static DataFileWriter<GenericRecord> createDataFileWriter(
-      JobConf jobConf, JobDetails jobDetails, Path filePath) {
+      Configuration conf, FileSystem fileSystem, JobDetails jobDetails, Path filePath) {
     Schema schema = jobDetails.getAvroSchema();
     GenericDatumWriter<GenericRecord> gdw = new GenericDatumWriter<>(schema);
     DataFileWriter<GenericRecord> dataFileWriter = new DataFileWriter<>(gdw);
-    int level =
-        jobConf.getInt(AvroOutputFormat.DEFLATE_LEVEL_KEY, CodecFactory.DEFAULT_DEFLATE_LEVEL);
-    String codecName = jobConf.get(AvroJob.OUTPUT_CODEC, "deflate");
+    int level = conf.getInt(AvroOutputFormat.DEFLATE_LEVEL_KEY, CodecFactory.DEFAULT_DEFLATE_LEVEL);
+    String codecName = conf.get(AvroJob.OUTPUT_CODEC, "deflate");
     CodecFactory factory =
         codecName.equals(DataFileConstants.DEFLATE_CODEC)
             ? CodecFactory.deflateCodec(level)
             : CodecFactory.fromString(codecName);
     dataFileWriter.setCodec(factory);
     dataFileWriter.setMeta(AvroSerDe.WRITER_TIME_ZONE, TimeZone.getDefault().toZoneId().toString());
+    FSDataOutputStream fsDataOutputStream = null;
     try {
-      FileSystem fileSystem = filePath.getFileSystem(jobConf);
-      FSDataOutputStream fsDataOutputStream = fileSystem.create(filePath);
+      fsDataOutputStream = fileSystem.create(filePath);
       dataFileWriter.create(schema, fsDataOutputStream);
     } catch (IOException e) {
+      if (fsDataOutputStream != null) {
+        try {
+          fsDataOutputStream.close();
+        } catch (IOException suppressed) {
+          e.addSuppressed(suppressed);
+        }
+      }
       throw new RuntimeException(e);
     }
     return dataFileWriter;
+  }
+
+  public static DataFileWriter<GenericRecord> createDataFileWriter(
+      Configuration conf, JobDetails jobDetails, Path filePath) {
+    try {
+      return createDataFileWriter(conf, filePath.getFileSystem(conf), jobDetails, filePath);
+    } catch (IOException e) {
+      throw new RuntimeException(e);
+    }
   }
 }

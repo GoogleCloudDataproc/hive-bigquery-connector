@@ -122,8 +122,6 @@ public class BigQueryStorageHandlerTest {
         ImmutableMap.of(
             "bq.connector.split.claim",
             "true",
-            "bq.connector.credentials.digest",
-            CredentialsDigest.compute(handler.getConf(), CredentialsDigest.Scope.CREDENTIALS),
             "bq.connector.read.digest",
             CredentialsDigest.compute(
                 handler.getConf(), tableDesc.getProperties(), CredentialsDigest.Scope.READ),
@@ -133,21 +131,77 @@ public class BigQueryStorageHandlerTest {
   }
 
   @Test
-  public void testSetConfDoesNotChangeTheConfiguration() {
-    // setConf often gets HiveServer2's session configuration, so the GCS connector settings must
-    // only go to job configurations.
-    Configuration conf = new Configuration(false);
+  public void testSetConfAndConfigureJobConfOnlyAttachCommitterForOutputTables(
+      @TempDir File tempDir) {
+    // setConf often gets HiveServer2's session configuration, so neither GCS settings nor sticky
+    // output-job flags should ever leak onto it.
+    Configuration sessionConf = new Configuration(false);
+    sessionConf.set("hive.execution.engine", "mr");
+    sessionConf.set("hive.query.id", "query123");
+    sessionConf.set("hadoop.tmp.dir", tempDir.getAbsolutePath());
     BigQueryStorageHandler handler = new BigQueryStorageHandler();
-    handler.setConf(conf);
-    assertEquals(0, conf.size());
-    JobConf jobConf = new JobConf(false);
-    conf.set("hive.execution.engine", "tez");
-    handler.configureJobConf(createTableDesc(), jobConf);
+    handler.setConf(sessionConf);
+
+    // Run configureOutputJobProperties first (simulating an earlier INSERT in the same session)
+    TableDesc outputTableDesc = createTableDesc();
+    Map<String, String> outputJobProps = new HashMap<>();
+    handler.configureOutputJobProperties(outputTableDesc, outputJobProps);
+    outputTableDesc.setJobProperties(outputJobProps);
+    assertEquals(null, sessionConf.get("...this.is.an.output.job..."));
+    assertEquals(null, sessionConf.get("mapred.output.committer.class"));
+    assertEquals(null, sessionConf.get("fs.gs.auth.type"));
+
+    // Later MR job reading a BigQuery table into a native table: configureJobConf for the input
+    // TableDesc must NOT attach BigQueryOutputCommitter, append bq.output.tables, or set fs.gs.auth
+    TableDesc inputTableDesc = createTableDesc();
+    Map<String, String> inputJobProps = new HashMap<>();
+    handler.configureInputJobProperties(inputTableDesc, inputJobProps);
+    inputTableDesc.setJobProperties(inputJobProps);
+    JobConf readOnlyJobConf = new JobConf(false);
+    handler.configureJobConf(inputTableDesc, readOnlyJobConf);
+    assertEquals(null, readOnlyJobConf.get("mapred.output.committer.class"));
+    assertEquals(null, readOnlyJobConf.get("bq.output.tables"));
+    assertEquals(null, readOnlyJobConf.get("fs.gs.auth.type"));
+
+    // Output TableDesc DOES get BigQueryOutputCommitter and bq.output.tables (still no fs.gs.auth)
+    JobConf mrWriteJobConf = new JobConf(false);
+    handler.configureJobConf(outputTableDesc, mrWriteJobConf);
     assertEquals(
-        "com.google.cloud.hive.bigquery.connector.GCSConnectorAccessTokenProvider",
-        jobConf.get("fs.gs.auth.access.token.provider.impl"));
-    assertEquals("ACCESS_TOKEN_PROVIDER", jobConf.get("fs.gs.auth.type"));
-    assertEquals(null, conf.get("fs.gs.auth.type"));
+        "com.google.cloud.hive.bigquery.connector.output.BigQueryOutputCommitter",
+        mrWriteJobConf.get("mapred.output.committer.class"));
+    assertEquals("default.mytable", mrWriteJobConf.get("bq.output.tables"));
+    assertEquals(null, mrWriteJobConf.get("fs.gs.auth.type"));
+
+    // Second output TableDesc appends cleanly to bq.output.tables
+    TableDesc secondOutputTableDesc = createTableDesc();
+    secondOutputTableDesc.getProperties().setProperty("name", "default.second_table");
+    Map<String, String> secondOutputJobProps = new HashMap<>();
+    handler.configureOutputJobProperties(secondOutputTableDesc, secondOutputJobProps);
+    secondOutputTableDesc.setJobProperties(secondOutputJobProps);
+    handler.configureJobConf(secondOutputTableDesc, mrWriteJobConf);
+    assertEquals("default.mytable|default.second_table", mrWriteJobConf.get("bq.output.tables"));
+
+    // Null TableDesc or TableDesc with null jobProperties is ignored safely
+    JobConf untouchedJobConf = new JobConf(false);
+    handler.configureJobConf(null, untouchedJobConf);
+    handler.configureJobConf(createTableDesc(), untouchedJobConf);
+    assertEquals(null, untouchedJobConf.get("mapred.output.committer.class"));
+    assertEquals(null, untouchedJobConf.get("bq.output.tables"));
+
+    // Tez with MROutputCommitter sets BigQueryNoJobCommitter on jobConf (not sessionConf)
+    sessionConf.set("hive.execution.engine", "tez");
+    sessionConf.set(
+        "hive.tez.mapreduce.output.committer.class",
+        "org.apache.tez.mapreduce.committer.MROutputCommitter");
+    handler.configureOutputJobProperties(outputTableDesc, new HashMap<>());
+    assertEquals(null, sessionConf.get("mapred.output.committer.class"));
+    JobConf tezWriteJobConf = new JobConf(false);
+    handler.configureJobConf(outputTableDesc, tezWriteJobConf);
+    assertEquals(
+        BigQueryStorageHandler.BigQueryNoJobCommitter.class.getName(),
+        tezWriteJobConf.get("mapred.output.committer.class"));
+    assertEquals("default.mytable", tezWriteJobConf.get("bq.output.tables"));
+    assertEquals(null, tezWriteJobConf.get("fs.gs.auth.type"));
   }
 
   @Test

@@ -17,6 +17,7 @@ package com.google.cloud.hive.bigquery.connector.utils;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.google.cloud.bigquery.TableId;
 import com.google.cloud.hive.bigquery.connector.JobDetails;
@@ -83,8 +84,11 @@ public class JobUtilsTest {
     jobDetails.setTableId(tableId);
     TaskAttemptID taskAttemptID = new TaskAttemptID();
     String writerId = WriterRegistry.getWriterId();
+    assertTrue(writerId.matches("w[1-9]\\d*"), writerId);
     Path path = JobUtils.getTaskWriterOutputFile(jobDetails, taskAttemptID, writerId, "json");
-    assertEquals(tmp + "/myproject_mydataset_mytable_task__0000_r_000000_w1.json", path.toString());
+    assertEquals(
+        tmp + "/myproject_mydataset_mytable_task__0000_r_000000_" + writerId + ".json",
+        path.toString());
   }
 
   @Test

@@ -26,11 +26,12 @@
   ignore write-mode/staging keys from other tables, validate query IDs, table names, and
   work-directory paths against path traversal, and check `StorageHandlerCheck` everywhere
   `JobDetails` is loaded.
-* Fix Kerberos MapReduce tasks that read BigQuery and write to GCS when
-  `mapreduce.job.credentials.binary` differs from the task's `HADOOP_TOKEN_FILE_LOCATION`.
 * The connector no longer sets the GCS connector's `fs.gs.auth.*` properties on the HiveServer2
-  session configuration, only on its own jobs' configurations, so other GCS tables queried in the
-  same session keep their own credentials.
+  session or shared job configurations, and no longer attaches `BigQueryOutputCommitter` to jobs
+  that do not write to BigQuery. Instead, the connector configures `GCSConnectorAccessTokenProvider`
+  only on isolated, uncached GCS `FileSystem` configurations authenticated with a per-JVM token, so
+  other tables queried in the same session or job keep their own credentials and committers
+  (including Kerberos MapReduce tasks that read BigQuery and write to GCS).
 
 ## 2.0.3 - 2023-06-22
 

@@ -60,7 +60,7 @@ public final class CredentialsDigest {
    * <ul>
    *   <li>{@link #CREDENTIALS}: cluster-only credential, impersonation, work-dir, GCS connector,
    *       filesystem implementation, and connector hook settings (never allowed as table
-   *       properties). Used for writes, committers, and read-side GCS access token provider tasks.
+   *       properties). Used for writes and committers.
    *   <li>{@link #READ}: {@link #CREDENTIALS} plus view/materialization settings (which may come
    *       from the BigQuery table being read, but not from another table).
    * </ul>
@@ -70,11 +70,7 @@ public final class CredentialsDigest {
     READ
   }
 
-  /**
-   * Digest of the {@link Scope#CREDENTIALS} settings. For reads this is a job secret (used by the
-   * GCS access token provider on read-side tasks, including reduce tasks that don't carry the input
-   * table's view properties); for writes this is a job property.
-   */
+  /** Write-side job property holding the {@link Scope#CREDENTIALS} digest. */
   public static final String DIGEST_KEY = "bq.connector.credentials.digest";
 
   /**
@@ -125,20 +121,11 @@ public final class CredentialsDigest {
           "materializationexpirationtimeinminutes");
 
   /**
-   * File system implementation classes, for example fs.gs.impl (but not fs.gs.impl.disable.cache).
+   * File system implementation classes, for example fs.hdfs.impl (but not
+   * fs.hdfs.impl.disable.cache).
    */
   private static final Pattern FS_IMPL_KEY =
       Pattern.compile("^fs\\.(abstractfilesystem\\.)?[^.]+\\.impl$");
-
-  /**
-   * GCS connector settings that the storage handler itself sets on job configurations after the
-   * query is compiled, to make the GCS connector use the connector's credentials.
-   */
-  static final ImmutableSet<String> CONNECTOR_SET_KEYS =
-      ImmutableSet.of(
-          "fs.gs.auth.type",
-          "fs.gs.auth.access.token.provider",
-          "fs.gs.auth.access.token.provider.impl");
 
   private CredentialsDigest() {}
 
@@ -151,9 +138,6 @@ public final class CredentialsDigest {
       return false;
     }
     String lowerKey = key.trim().toLowerCase(Locale.ROOT);
-    if (CONNECTOR_SET_KEYS.contains(lowerKey)) {
-      return false;
-    }
     if (COVERED_KEYS.contains(lowerKey) || FS_IMPL_KEY.matcher(lowerKey).matches()) {
       return true;
     }

@@ -27,12 +27,17 @@ import com.google.cloud.hive.bigquery.connector.input.BigQueryInputFormat;
 import com.google.cloud.hive.bigquery.connector.input.BigQueryInputSplit;
 import com.google.cloud.hive.bigquery.connector.output.BigQueryOutputCommitter;
 import com.google.cloud.hive.bigquery.connector.output.BigQueryOutputFormat;
+import com.google.cloud.hive.bigquery.connector.utils.FileSystemUtils;
 import com.google.cloud.hive.bigquery.connector.utils.JobUtils;
 import java.io.File;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Properties;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.apache.hadoop.conf.Configuration;
+import org.apache.hadoop.fs.FileSystem;
+import org.apache.hadoop.fs.FilterFileSystem;
 import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.io.Text;
 import org.apache.hadoop.io.Writable;
@@ -90,10 +95,6 @@ public class StorageHandlerCheckTest {
     JobConf jobConf = new JobConf(compileConf);
     jobConf.set("storage_handler", HANDLER);
     addSecret(jobConf, CredentialsDigest.SPLIT_CLAIM_KEY, "true");
-    addSecret(
-        jobConf,
-        CredentialsDigest.DIGEST_KEY,
-        CredentialsDigest.compute(compileConf, CredentialsDigest.Scope.CREDENTIALS));
     addSecret(
         jobConf,
         CredentialsDigest.READ_DIGEST_KEY,
@@ -477,16 +478,21 @@ public class StorageHandlerCheckTest {
   }
 
   @Test
-  public void testCommitAndAbortJobWithoutBigQueryOutput(@TempDir File tempDir) throws Exception {
-    // configureJobConf also sets the committer for MapReduce jobs that only read BigQuery tables
-    // (for example, the first stage of a multi-stage insert). Their configuration has no write
-    // digest, and there is nothing to commit or clean up.
+  public void testCommitJobFailsClosedWithoutDigestAndAbortSkips(@TempDir File tempDir)
+      throws Exception {
+    // BigQueryOutputCommitter is only attached to jobs with a BigQuery output table. If commitJob
+    // is ever invoked without a write digest, it must fail closed rather than silently skip commit.
     JobConf jobConf = new JobConf(false);
     jobConf.set("hive.query.id", "query123");
     jobConf.set("hadoop.tmp.dir", tempDir.getAbsolutePath());
     jobConf.set(HiveBigQueryConfig.OUTPUT_TABLES_KEY, "default.mytable");
     File output = writeJobDetails(jobConf, tempDir, "default.mytable", true);
-    new BigQueryOutputCommitter().commitJob(new JobContextImpl(jobConf, new JobID("test", 1)));
+    assertStorageHandlerRequired(
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                new BigQueryOutputCommitter()
+                    .commitJob(new JobContextImpl(jobConf, new JobID("test", 1)))));
     new BigQueryOutputCommitter().abortJob(new JobContextImpl(jobConf, new JobID("test", 2)), 1);
     assertTrue(output.exists());
   }
@@ -557,36 +563,30 @@ public class StorageHandlerCheckTest {
   }
 
   @Test
-  public void testGcsAccessTokenProviderCredentialsFilesOnReadTasks() {
-    // On Kerberos MR tasks, mapreduce.job.credentials.binary holds the HS2 token file path while
-    // the task's HADOOP_TOKEN_FILE_LOCATION points to its own container tokens. Read-BQ-write-GCS
-    // tasks must still work.
-    Configuration readTaskWithBinary =
-        readJobConf(compileConf("bq.access.token", "not-a-real-token"));
+  public void testGcsAccessTokenProviderCredentialsFilesOnTasks() {
+    // Raw task JobConfs (whether carrying Kerberos mapreduce.job.credentials.binary, .json, or a
+    // forged write digest/read secret) are always rejected unless wrapped via trustedGcsConf.
+    JobConf readTaskWithBinary = readJobConf(compileConf("bq.access.token", "not-a-real-token"));
     readTaskWithBinary.set("mapreduce.job.credentials.binary", "/hs2/delegation-tokens");
-    new GCSConnectorAccessTokenProvider().setConf(readTaskWithBinary);
+    assertStorageHandlerRequired(
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> new GCSConnectorAccessTokenProvider().setConf(readTaskWithBinary)));
 
-    // mapreduce.job.credentials.json is never set by Hive and is still rejected
-    Configuration readTaskWithJson =
-        readJobConf(compileConf("bq.access.token", "not-a-real-token"));
+    // A Kerberos MR write task (whose mapreduce.job.credentials.binary points to HS2 tokens) works
+    // once its write digest is verified and IndirectAvroRecordWriter wraps it via trustedGcsConf.
+    JobConf kerberosWriteTask = writeJobConf(compileConf("bq.access.token", "not-a-real-token"));
+    kerberosWriteTask.set("mapreduce.job.credentials.binary", "/hs2/delegation-tokens");
+    StorageHandlerCheck.checkWriteCredentialsDigest(kerberosWriteTask);
+    new GCSConnectorAccessTokenProvider()
+        .setConf(StorageHandlerCheck.trustedGcsConf(kerberosWriteTask));
+
+    JobConf readTaskWithJson = readJobConf(compileConf("bq.access.token", "not-a-real-token"));
     readTaskWithJson.set("mapreduce.job.credentials.json", "/tmp/planted-secrets.json");
     assertStorageHandlerRequired(
         assertThrows(
             IllegalArgumentException.class,
             () -> new GCSConnectorAccessTokenProvider().setConf(readTaskWithJson)));
-
-    // If a write digest is present too, a forged read secret cannot bypass write-digest checks
-    Configuration sessionConf = compileConf("bq.access.token", "not-a-real-token");
-    JobConf tamperedWrite = writeJobConf(sessionConf);
-    tamperedWrite.set("fs.gs.storage.root.url", "http://127.0.0.1:1/");
-    // Forge a read secret matching the tampered configuration (as if loaded via .binary)
-    addSecret(
-        tamperedWrite,
-        CredentialsDigest.DIGEST_KEY,
-        CredentialsDigest.compute(tamperedWrite, CredentialsDigest.Scope.CREDENTIALS));
-    assertThrows(
-        IllegalArgumentException.class,
-        () -> new GCSConnectorAccessTokenProvider().setConf(tamperedWrite));
   }
 
   @Test
@@ -686,28 +686,47 @@ public class StorageHandlerCheckTest {
             IllegalArgumentException.class,
             () -> new GCSConnectorAccessTokenProvider().setConf(plainTable)));
 
-    // A write task's configuration with the output table's digest. The connector's own
-    // fs.gs.auth.* settings don't change the digest.
-    JobConf writeTask = writeJobConf(compileConf);
-    BigQueryStorageHandler.setGCSAccessTokenProvider(writeTask);
-    new GCSConnectorAccessTokenProvider().setConf(writeTask);
-    writeTask.set("bq.impersonation.service.account", "other@example.iam.gserviceaccount.com");
-    assertEquals(
-        credentialsChanged("[bq.access.token, bq.impersonation.service.account]"),
+    // A plain GCS table's configuration that names the provider AND forges a matching write digest
+    // property (or carries a read secret) must still be rejected unless created via trustedGcsConf.
+    JobConf forgedWrite = writeJobConf(compileConf);
+    BigQueryStorageHandler.setGCSAccessTokenProvider(forgedWrite);
+    forgedWrite.set(
+        CredentialsDigest.DIGEST_KEY,
+        CredentialsDigest.compute(forgedWrite, CredentialsDigest.Scope.CREDENTIALS));
+    assertStorageHandlerRequired(
         assertThrows(
-                IllegalArgumentException.class,
-                () -> new GCSConnectorAccessTokenProvider().setConf(writeTask))
-            .getMessage());
+            IllegalArgumentException.class,
+            () -> new GCSConnectorAccessTokenProvider().setConf(forgedWrite)));
 
-    // A read job's configuration with the digest secret
     JobConf readTask = readJobConf(compileConf);
-    new GCSConnectorAccessTokenProvider().setConf(readTask);
+    assertStorageHandlerRequired(
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> new GCSConnectorAccessTokenProvider().setConf(readTask)));
 
-    // A trusted configuration in a committer
+    // A null conf or a tampered/wrong per-JVM token is rejected
+    assertStorageHandlerRequired(
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> new GCSConnectorAccessTokenProvider().setConf(null)));
+    Configuration wrongToken = new Configuration(compileConf);
+    BigQueryStorageHandler.setGCSAccessTokenProvider(wrongToken);
+    wrongToken.set(StorageHandlerCheck.GCS_TOKEN_KEY, "0000000000000000");
+    assertStorageHandlerRequired(
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> new GCSConnectorAccessTokenProvider().setConf(wrongToken)));
+
+    // A trusted configuration created via trustedGcsConf passes, disables GCS FS caching, and
+    // leaves the source configuration untouched
     Configuration gcsConf = StorageHandlerCheck.trustedGcsConf(compileConf);
     assertEquals(
         GCSConnectorAccessTokenProvider.class.getName(),
         gcsConf.get("fs.gs.auth.access.token.provider.impl"));
+    assertEquals("true", gcsConf.get("fs.gs.impl.disable.cache"));
+    assertNull(compileConf.get("fs.gs.auth.type"));
+    assertNull(compileConf.get("fs.gs.impl.disable.cache"));
+    assertNull(compileConf.getRaw(StorageHandlerCheck.GCS_TOKEN_KEY));
     new GCSConnectorAccessTokenProvider().setConf(gcsConf);
   }
 
@@ -723,14 +742,6 @@ public class StorageHandlerCheckTest {
     viewProps.setProperty("viewsEnabled", "true");
     viewProps.setProperty("materializationProject", "view-proj");
     viewProps.setProperty("materializationDataset", "view-ds");
-
-    // Destination table with table-level indirect write settings
-    Properties destProps = new Properties();
-    destProps.setProperty("name", "default.bq_dest");
-    destProps.setProperty("bq.table", "myproject.mydataset.mydest");
-    destProps.setProperty("storage_handler", HANDLER);
-    destProps.setProperty("bq.write.method", "indirect");
-    destProps.setProperty("bq.temp.gcs.path", "gs://dest-bucket/tmp");
 
     BigQueryStorageHandler handler = new BigQueryStorageHandler();
     handler.setConf(sessionConf);
@@ -755,26 +766,117 @@ public class StorageHandlerCheckTest {
     StorageHandlerCheck.checkAndClaimSplitConf(mapTaskConf);
     StorageHandlerCheck.checkReadCredentialsDigest(mapTaskConf);
     StorageHandlerCheck.checkWriteCredentialsDigest(mapTaskConf);
-    new GCSConnectorAccessTokenProvider().setConf(mapTaskConf);
+    assertStorageHandlerRequired(
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> new GCSConnectorAccessTokenProvider().setConf(mapTaskConf)));
+    new GCSConnectorAccessTokenProvider().setConf(StorageHandlerCheck.trustedGcsConf(mapTaskConf));
 
-    // Reduce task on MR: carries bq_view's jobSecrets in job credentials, but job.xml does NOT
-    // carry bq_view's table properties (only bq_dest's write properties or a plain GCS sink).
+    // Reduce task on MR writing to bq_dest: job.xml carries write digest (not view properties)
     JobConf reduceTaskConf = new JobConf(sessionConf);
-    addSecret(
-        reduceTaskConf,
+    reduceTaskConf.set(
         CredentialsDigest.DIGEST_KEY,
-        viewSecrets.get(CredentialsDigest.DIGEST_KEY));
+        CredentialsDigest.compute(sessionConf, CredentialsDigest.Scope.CREDENTIALS));
     addSecret(
         reduceTaskConf,
         CredentialsDigest.READ_DIGEST_KEY,
         viewSecrets.get(CredentialsDigest.READ_DIGEST_KEY));
-    new GCSConnectorAccessTokenProvider().setConf(reduceTaskConf);
+    StorageHandlerCheck.checkWriteCredentialsDigest(reduceTaskConf);
+    assertStorageHandlerRequired(
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> new GCSConnectorAccessTokenProvider().setConf(reduceTaskConf)));
+    new GCSConnectorAccessTokenProvider()
+        .setConf(StorageHandlerCheck.trustedGcsConf(reduceTaskConf));
 
-    // Tampering with a credential key on that reduce task is still rejected
+    // Tampering with a credential key on that reduce task is rejected before trustedGcsConf runs
     reduceTaskConf.set("fs.gs.storage.root.url", "http://127.0.0.1:1/");
     assertThrows(
         IllegalArgumentException.class,
-        () -> new GCSConnectorAccessTokenProvider().setConf(reduceTaskConf));
+        () -> StorageHandlerCheck.checkWriteCredentialsDigest(reduceTaskConf));
+  }
+
+  @Test
+  public void testCloseIfUncachedGcsAndIndirectWriterIsolation(@TempDir File tempDir)
+      throws Exception {
+    FileSystem localFs = FileSystem.getLocal(new Configuration());
+    Configuration gcsUncachedConf = StorageHandlerCheck.trustedGcsConf(new Configuration());
+    Configuration cachedConf = new Configuration(false);
+
+    AtomicBoolean gcsClosed = new AtomicBoolean(false);
+    FileSystem fakeGcsFs =
+        new FilterFileSystem(localFs) {
+          @Override
+          public String getScheme() {
+            return "gs";
+          }
+
+          @Override
+          public void close() {
+            gcsClosed.set(true);
+          }
+        };
+    // Cached GCS FS is NOT closed
+    FileSystemUtils.closeIfUncachedGcs(cachedConf, fakeGcsFs);
+    assertFalse(gcsClosed.get());
+    // Uncached GCS FS IS closed
+    FileSystemUtils.closeIfUncachedGcs(gcsUncachedConf, fakeGcsFs);
+    assertTrue(gcsClosed.get());
+
+    // Non-GCS FS (file://) is NEVER closed even when fs.gs.impl.disable.cache=true
+    AtomicBoolean localClosed = new AtomicBoolean(false);
+    FileSystem fakeLocalFs =
+        new FilterFileSystem(localFs) {
+          @Override
+          public String getScheme() {
+            return "file";
+          }
+
+          @Override
+          public void close() throws IOException {
+            localClosed.set(true);
+          }
+        };
+    FileSystemUtils.closeIfUncachedGcs(gcsUncachedConf, fakeLocalFs);
+    assertFalse(localClosed.get());
+
+    // IndirectAvroRecordWriter creates an isolated trustedGcsConf without mutating jobConf and
+    // leaves the cached local FileSystem open after close().
+    Configuration baseConf = compileConf("bq.access.token", "not-a-real-token");
+    baseConf.set("hive.query.id", "query789");
+    baseConf.set("hadoop.tmp.dir", tempDir.getAbsolutePath());
+    JobConf writeConf = writeJobConf(baseConf);
+    writeConf.set("mapred.task.id", "attempt_202601010000_0001_m_000000_0");
+
+    Properties tableProps = outputTableProperties("storage_handler");
+    tableProps.setProperty("bq.table", "myproject.mydataset.mytable");
+    tableProps.setProperty("columns", "number");
+    tableProps.setProperty("columns.types", "bigint");
+    File avroDir = new File(tempDir, "avro-out");
+    assertTrue(avroDir.mkdirs());
+    JobDetails jobDetails = new JobDetails();
+    jobDetails.setTableId(
+        com.google.cloud.bigquery.TableId.of("myproject", "mydataset", "mytable"));
+    jobDetails.setTableProperties(tableProps);
+    jobDetails.setWriteMethod(HiveBigQueryConfig.WRITE_METHOD_INDIRECT);
+    jobDetails.setJobTempOutputPath(new Path(avroDir.getAbsolutePath()));
+    jobDetails.setAvroSchema(
+        org.apache.avro.SchemaBuilder.record("row").fields().optionalLong("number").endRecord());
+    JobDetails.writeJobDetailsFile(
+        writeConf, JobUtils.getJobDetailsFilePath(writeConf, "default.mytable"), jobDetails);
+
+    org.apache.hadoop.hive.ql.exec.FileSinkOperator.RecordWriter writer =
+        new BigQueryOutputFormat()
+            .getHiveRecordWriter(writeConf, null, Writable.class, false, tableProps, null);
+    writer.close(false);
+    assertNull(writeConf.get("fs.gs.auth.type"));
+    assertNull(writeConf.get("fs.gs.impl.disable.cache"));
+    assertNull(writeConf.getRaw(StorageHandlerCheck.GCS_TOKEN_KEY));
+    assertEquals(
+        1,
+        FileSystemUtils.getFiles(
+                gcsUncachedConf, new Path(avroDir.getAbsolutePath()), "myproject", "avro")
+            .size());
   }
 
   private static org.apache.hadoop.hive.ql.plan.TableDesc compiledReadTableDesc(

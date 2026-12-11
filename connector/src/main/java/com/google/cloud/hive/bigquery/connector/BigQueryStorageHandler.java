@@ -109,10 +109,10 @@ public class BigQueryStorageHandler implements HiveStoragePredicateHandler, Hive
 
   @Override
   public void setConf(Configuration configuration) {
-    // Don't set the GCS connector's settings here: this is often HiveServer2's session
-    // configuration, so every later query in the session (including ones on plain GCS tables)
-    // would use the connector's GCS access token provider. configureJobConf sets them on job
-    // configurations instead.
+    // Don't set GCS connector auth settings here or on shared job configurations: this is often
+    // HiveServer2's session configuration, so other tables (including plain GCS tables) would
+    // inherit the connector's GCS access token provider. StorageHandlerCheck.trustedGcsConf sets
+    // them on isolated Configuration copies for the connector's own GCS writers and committers.
     this.conf = configuration;
   }
 
@@ -123,16 +123,30 @@ public class BigQueryStorageHandler implements HiveStoragePredicateHandler, Hive
 
   @Override
   public void configureJobConf(TableDesc tableDesc, JobConf jobConf) {
-    String engine = HiveConf.getVar(conf, HiveConf.ConfVars.HIVE_EXECUTION_ENGINE).toLowerCase();
+    // Hive calls configureJobConf for both input PartitionDescs and output FileSinkOperators.
+    // Only BigQuery output tables (marked at compile time by configureOutputJobProperties) should
+    // attach the BigQuery committer and register in bq.output.tables.
+    boolean isBigQueryOutputTable =
+        tableDesc != null
+            && tableDesc.getJobProperties() != null
+            && tableDesc.getJobProperties().containsKey(CredentialsDigest.DIGEST_KEY);
+    if (!isBigQueryOutputTable) {
+      return;
+    }
+    String engine =
+        HiveConf.getVar(conf != null ? conf : jobConf, HiveConf.ConfVars.HIVE_EXECUTION_ENGINE)
+            .toLowerCase();
     if (engine.equals("mr")) {
-      if (conf.get(HiveBigQueryConfig.THIS_IS_AN_OUTPUT_JOB, "false").equals("true")) {
-        // Only set the OutputCommitter class if we're dealing with an actual output job,
-        // i.e. where data gets written to BigQuery. Otherwise, the "mr" engine will call
-        // the OutputCommitter.commitJob() method even for some queries
-        // (e.g. "select count(*)") that aren't actually supposed to output data.
-        jobConf.set(
-            HiveBigQueryConfig.HADOOP_COMMITTER_CLASS_KEY, BigQueryOutputCommitter.class.getName());
-      }
+      // Only set the OutputCommitter class on MR jobs that actually write to BigQuery. Otherwise
+      // MapReduce would invoke OutputCommitter.commitJob() on read-only jobs (such as SELECT
+      // COUNT(*)) or jobs that read BigQuery and write to a non-BigQuery table.
+      jobConf.set(
+          HiveBigQueryConfig.HADOOP_COMMITTER_CLASS_KEY, BigQueryOutputCommitter.class.getName());
+    } else if ((conf != null && HiveUtils.enableCommitterInTez(conf))
+        || HiveUtils.enableCommitterInTez(jobConf)) {
+      // This version of Hive enables Tez committer (HIVE-24629)
+      jobConf.set(
+          HiveBigQueryConfig.HADOOP_COMMITTER_CLASS_KEY, BigQueryNoJobCommitter.class.getName());
     }
     String hmsDbTableName = tableDesc.getProperties().getProperty("name");
     String tables = jobConf.get(HiveBigQueryConfig.OUTPUT_TABLES_KEY);
@@ -141,7 +155,6 @@ public class BigQueryStorageHandler implements HiveStoragePredicateHandler, Hive
             ? hmsDbTableName
             : tables + HiveBigQueryConfig.TABLE_NAME_SEPARATOR + hmsDbTableName;
     jobConf.set(HiveBigQueryConfig.OUTPUT_TABLES_KEY, tables);
-    setGCSAccessTokenProvider(jobConf);
   }
 
   /**
@@ -174,8 +187,7 @@ public class BigQueryStorageHandler implements HiveStoragePredicateHandler, Hive
       deniedKeys.remove(TableScanDesc.FILTER_EXPR_CONF_STR);
     }
     if (!deniedKeys.isEmpty()) {
-      String tableName =
-          tableProperties == null ? tableDesc.getTableName() : tableProperties.getProperty("name");
+      String tableName = tableProperties.getProperty("name", tableDesc.getTableName());
       throw new IllegalArgumentException(
           TablePropertiesValidator.readWriteErrorMessage(tableName, deniedKeys));
     }
@@ -192,14 +204,6 @@ public class BigQueryStorageHandler implements HiveStoragePredicateHandler, Hive
         CredentialsDigest.DIGEST_KEY,
         CredentialsDigest.compute(conf, CredentialsDigest.Scope.CREDENTIALS));
 
-    // A workaround for mr mode, as MapRedTask.execute resets mapred.output.committer.class
-    conf.set(HiveBigQueryConfig.THIS_IS_AN_OUTPUT_JOB, "true");
-
-    if (HiveUtils.enableCommitterInTez(conf)) {
-      // This version Hive enables tez committer HIVE-24629
-      conf.set(
-          HiveBigQueryConfig.HADOOP_COMMITTER_CLASS_KEY, BigQueryNoJobCommitter.class.getName());
-    }
     JobDetails jobDetails = new JobDetails();
     jobDetails.setTableProperties(tableProperties);
     jobDetails.setTableId(
@@ -226,18 +230,15 @@ public class BigQueryStorageHandler implements HiveStoragePredicateHandler, Hive
   }
 
   /**
-   * Records the proof that this storage handler was called for the table, and the digests of the
-   * credential and read settings, as job secrets. Hive copies them into the job's credentials,
-   * which table properties can't set, so the input format can tell them apart from table
-   * properties. See StorageHandlerCheck and CredentialsDigest.
+   * Records the proof that this storage handler was called for the table, and the digest of the
+   * read settings, as job secrets. Hive copies them into the job's credentials, which table
+   * properties can't set, so the input format can tell them apart from table properties. See
+   * StorageHandlerCheck and CredentialsDigest.
    */
   @Override
   public void configureInputJobCredentials(TableDesc tableDesc, Map<String, String> secrets) {
     Properties tableProperties = tableDesc == null ? null : tableDesc.getProperties();
     secrets.put(CredentialsDigest.SPLIT_CLAIM_KEY, "true");
-    secrets.put(
-        CredentialsDigest.DIGEST_KEY,
-        CredentialsDigest.compute(conf, CredentialsDigest.Scope.CREDENTIALS));
     secrets.put(
         CredentialsDigest.READ_DIGEST_KEY,
         CredentialsDigest.compute(conf, tableProperties, CredentialsDigest.Scope.READ));

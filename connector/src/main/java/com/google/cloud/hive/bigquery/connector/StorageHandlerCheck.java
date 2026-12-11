@@ -17,6 +17,8 @@ package com.google.cloud.hive.bigquery.connector;
 
 import com.google.cloud.hive.bigquery.connector.config.CredentialsDigest;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.util.Properties;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.hive.metastore.api.hive_metastoreConstants;
@@ -43,6 +45,27 @@ import org.apache.hadoop.security.Credentials;
 public final class StorageHandlerCheck {
 
   static final String STORAGE_HANDLER_KEY = hive_metastoreConstants.META_TABLE_STORAGE;
+
+  /**
+   * In-memory per-JVM configuration key attached by {@link #trustedGcsConf} to prove that a GCS
+   * connector {@link Configuration} was created by this connector rather than a table, session, or
+   * serialized {@code job.xml}.
+   */
+  public static final String GCS_TOKEN_KEY = "bq.connector.gcs.token";
+
+  static final String GCS_DISABLE_CACHE_KEY = "fs.gs.impl.disable.cache";
+
+  private static final String GCS_TOKEN = generateGcsToken();
+
+  private static String generateGcsToken() {
+    byte[] bytes = new byte[32];
+    new SecureRandom().nextBytes(bytes);
+    StringBuilder hex = new StringBuilder(bytes.length * 2);
+    for (byte b : bytes) {
+      hex.append(String.format("%02x", b));
+    }
+    return hex.toString();
+  }
 
   private StorageHandlerCheck() {}
 
@@ -186,49 +209,32 @@ public final class StorageHandlerCheck {
   }
 
   /**
-   * Throws unless the configuration given to the GCS access token provider comes from a job that
-   * reads or writes a BigQuery storage handler table, with the credential settings the query was
-   * compiled with.
+   * Throws unless the configuration given to the GCS access token provider was created in this JVM
+   * by {@link #trustedGcsConf}. Any configuration coming from a table, session, or serialized
+   * {@code job.xml} (including one carrying a forged write digest or read secret) is rejected.
    */
   public static void checkGcsAccessTokenProviderConf(Configuration conf) {
-    // On read-BQ-write-GCS MapReduce tasks under Kerberos, mapreduce.job.credentials.binary
-    // legitimately differs from the task's HADOOP_TOKEN_FILE_LOCATION (just as in
-    // getRecordReader); splits were already vetted in checkAndClaimSplitConf. Still reject
-    // mapreduce.job.credentials.json, which Hive never sets.
-    // Use Scope.CREDENTIALS (the shared cluster-only subset) for the read secret so reduce tasks in
-    // MR jobs reading a view with table-level materialization properties still pass even though
-    // job.xml doesn't carry the input table's properties. When a write digest is also present,
-    // verify both so a planted secret cannot bypass the output table's write digest.
-    boolean hasTrustedReadSecret =
-        conf instanceof JobConf
-            && conf.get(CREDENTIALS_JSON_KEY) == null
-            && getSecret((JobConf) conf, CredentialsDigest.DIGEST_KEY) != null;
-    boolean hasWriteDigest = conf.getRaw(CredentialsDigest.DIGEST_KEY) != null;
-    if (!hasTrustedReadSecret && !hasWriteDigest) {
+    String token = conf == null ? null : conf.getRaw(GCS_TOKEN_KEY);
+    if (token == null
+        || !MessageDigest.isEqual(
+            token.getBytes(StandardCharsets.UTF_8), GCS_TOKEN.getBytes(StandardCharsets.UTF_8))) {
       throw new IllegalArgumentException(errorMessage());
-    }
-    if (hasTrustedReadSecret) {
-      CredentialsDigest.verify(
-          conf,
-          getSecret((JobConf) conf, CredentialsDigest.DIGEST_KEY),
-          CredentialsDigest.Scope.CREDENTIALS);
-    }
-    if (hasWriteDigest) {
-      checkWriteCredentialsDigest(conf);
     }
   }
 
   /**
-   * Returns a copy of a trusted configuration set up for the GCS connector to use the connector's
-   * credentials: HiveServer2's configuration, or a MapReduce job's configuration whose write digest
-   * was checked (other output tables' properties can be copied into it).
+   * Returns an isolated copy of a trusted configuration set up for the GCS connector to use the
+   * connector's credentials. Disables GCS {@code FileSystem} caching so the returned instance is
+   * never shared with other tables in the same JVM, and attaches an in-memory per-JVM token that
+   * {@link #checkGcsAccessTokenProviderConf} verifies (never persisted to {@code job.xml}). Callers
+   * must close uncached {@code gs://} {@link org.apache.hadoop.fs.FileSystem} instances created
+   * from this configuration.
    */
   public static Configuration trustedGcsConf(Configuration trustedConf) {
     Configuration gcsConf = new Configuration(trustedConf);
     BigQueryStorageHandler.setGCSAccessTokenProvider(gcsConf);
-    gcsConf.set(
-        CredentialsDigest.DIGEST_KEY,
-        CredentialsDigest.compute(gcsConf, CredentialsDigest.Scope.CREDENTIALS));
+    gcsConf.set(GCS_DISABLE_CACHE_KEY, "true");
+    gcsConf.set(GCS_TOKEN_KEY, GCS_TOKEN);
     return gcsConf;
   }
 
