@@ -134,9 +134,8 @@ public class BigQueryStorageHandler implements HiveStoragePredicateHandler, Hive
       return;
     }
     String engine =
-        HiveConf.getVar(conf != null ? conf : jobConf, HiveConf.ConfVars.HIVE_EXECUTION_ENGINE)
-            .toLowerCase();
-    if (engine.equals("mr")) {
+        HiveConf.getVar(conf != null ? conf : jobConf, HiveConf.ConfVars.HIVE_EXECUTION_ENGINE);
+    if ("mr".equalsIgnoreCase(engine)) {
       // Only set the OutputCommitter class on MR jobs that actually write to BigQuery. Otherwise
       // MapReduce would invoke OutputCommitter.commitJob() on read-only jobs (such as SELECT
       // COUNT(*)) or jobs that read BigQuery and write to a non-BigQuery table.

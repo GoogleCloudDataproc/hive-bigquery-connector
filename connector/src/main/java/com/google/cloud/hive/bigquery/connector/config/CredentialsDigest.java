@@ -187,24 +187,37 @@ public final class CredentialsDigest {
       if (kColon < 0) {
         throw new IllegalArgumentException("Malformed read session values snapshot");
       }
-      int kLen = Integer.parseInt(encoded.substring(pos, kColon));
+      int kLen;
+      try {
+        kLen = Integer.parseInt(encoded.substring(pos, kColon));
+      } catch (NumberFormatException e) {
+        throw new IllegalArgumentException("Malformed read session values snapshot", e);
+      }
       int kStart = kColon + 1;
-      int kEnd = kStart + kLen;
-      if (kLen < 0 || kEnd > encoded.length()) {
+      if (kLen < 0 || kLen > encoded.length() - kStart) {
         throw new IllegalArgumentException("Malformed read session values snapshot");
       }
+      int kEnd = kStart + kLen;
       String key = encoded.substring(kStart, kEnd);
+      if (!isReadOnlyCoveredKey(key)) {
+        throw new IllegalArgumentException("Unexpected key in read session values snapshot");
+      }
       pos = kEnd;
       int vColon = encoded.indexOf(':', pos);
       if (vColon < 0) {
         throw new IllegalArgumentException("Malformed read session values snapshot");
       }
-      int vLen = Integer.parseInt(encoded.substring(pos, vColon));
+      int vLen;
+      try {
+        vLen = Integer.parseInt(encoded.substring(pos, vColon));
+      } catch (NumberFormatException e) {
+        throw new IllegalArgumentException("Malformed read session values snapshot", e);
+      }
       int vStart = vColon + 1;
-      int vEnd = vStart + vLen;
-      if (vLen < 0 || vEnd > encoded.length()) {
+      if (vLen < 0 || vLen > encoded.length() - vStart) {
         throw new IllegalArgumentException("Malformed read session values snapshot");
       }
+      int vEnd = vStart + vLen;
       String val = encoded.substring(vStart, vEnd);
       values.put(key, val);
       pos = vEnd;
