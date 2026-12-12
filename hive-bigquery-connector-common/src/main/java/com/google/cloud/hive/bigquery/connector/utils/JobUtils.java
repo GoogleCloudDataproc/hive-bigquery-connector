@@ -27,7 +27,9 @@ import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.net.URI;
 import java.util.List;
+import java.util.Objects;
 import java.util.Properties;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -84,6 +86,60 @@ public class JobUtils {
   }
 
   /**
+   * Validates that {@code segment} is a single safe path segment: non-empty, not {@code .} or
+   * {@code ..}, and free of path separators, URI delimiters, traversal sequences, and control
+   * characters.
+   */
+  public static void validatePathSegment(String segment, String name) {
+    if (segment == null || segment.isEmpty()) {
+      throw new IllegalArgumentException(String.format("Invalid %s: must not be empty", name));
+    }
+    if (segment.equals(".") || segment.equals("..") || segment.contains("..")) {
+      throw new IllegalArgumentException(
+          String.format("Invalid %s: must not contain '..' or be '.'", name));
+    }
+    for (int i = 0; i < segment.length(); i++) {
+      char c = segment.charAt(i);
+      if (c == '/' || c == '\\' || c == ':' || c == '?' || c == '#' || c <= 0x1f || c == 0x7f) {
+        throw new IllegalArgumentException(
+            String.format(
+                "Invalid %s: must be a single path segment without '/', '\\', ':', '?', '#',"
+                    + " or control characters",
+                name));
+      }
+    }
+  }
+
+  /**
+   * Resolves a single validated child segment under {@code parent} and verifies that the normalized
+   * path remains a direct child of {@code parent} with the same URI scheme and authority.
+   */
+  public static Path resolveChildPath(Path parent, String segment, String name) {
+    Preconditions.checkArgument(parent != null, "Parent path must not be null");
+    validatePathSegment(segment, name);
+    URI rawParentUri = parent.toUri();
+    // Hadoop's new Path(parent, child) concatenates directly without a slash when parent is a
+    // bucket/authority root with an empty URI path (e.g. "gs://my-bucket").
+    Path baseParent =
+        (rawParentUri.getPath() == null || rawParentUri.getPath().isEmpty())
+                && rawParentUri.getAuthority() != null
+            ? new Path(rawParentUri.getScheme(), rawParentUri.getAuthority(), "/")
+            : parent;
+    Path child = new Path(baseParent, segment);
+    URI parentUri = baseParent.toUri().normalize();
+    URI childUri = child.toUri().normalize();
+    String parentPath = StringUtils.removeEnd(parentUri.getPath(), "/");
+    String childPath = childUri.getPath();
+    if (!Objects.equals(parentUri.getScheme(), childUri.getScheme())
+        || !Objects.equals(parentUri.getAuthority(), childUri.getAuthority())
+        || !childPath.equals(parentPath + "/" + segment)) {
+      throw new IllegalArgumentException(
+          String.format("Invalid %s: resolved path escapes parent directory", name));
+    }
+    return child;
+  }
+
+  /**
    * Top level working directory for a query. Used to store temporary work files during a write job
    * (e.g. the JobDetails files)
    */
@@ -92,6 +148,9 @@ public class JobUtils {
     if (parentPath == null) {
       parentPath = conf.get("hadoop.tmp.dir");
     }
+    Preconditions.checkArgument(
+        parentPath != null && !parentPath.isEmpty(),
+        "Missing work directory parent path (bq.work.dir.parent.path or hadoop.tmp.dir)");
     return getQuerySubDir(conf, parentPath);
   }
 
@@ -101,38 +160,54 @@ public class JobUtils {
    */
   public static Path getJobDetailsFilePath(Configuration conf, String hmsDbTableName) {
     Path workDir = getQueryWorkDir(conf);
-    Path tableWorkDir = new Path(workDir, hmsDbTableName);
-    return new Path(tableWorkDir, HiveBigQueryConfig.JOB_DETAILS_FILE);
+    Path tableWorkDir = resolveChildPath(workDir, hmsDbTableName, "Hive table name");
+    return resolveChildPath(tableWorkDir, HiveBigQueryConfig.JOB_DETAILS_FILE, "job details file");
   }
 
   /** Appends the query ID to the provided parent directory */
   private static Path getQuerySubDir(Configuration conf, String parentDir) {
-    String base = StringUtils.removeEnd(parentDir, "/");
-    return new Path(
-        String.format(
-            "%s/%s%s",
-            base,
-            conf.get(
-                HiveBigQueryConfig.WORK_DIR_NAME_PREFIX_KEY,
-                HiveBigQueryConfig.WORK_DIR_NAME_PREFIX_DEFAULT),
-            HiveUtils.getQueryId(conf)));
+    String prefix =
+        conf.get(
+            HiveBigQueryConfig.WORK_DIR_NAME_PREFIX_KEY,
+            HiveBigQueryConfig.WORK_DIR_NAME_PREFIX_DEFAULT);
+    String subDirName = prefix + HiveUtils.getQueryId(conf);
+    return resolveChildPath(new Path(parentDir), subDirName, "query work directory");
+  }
+
+  public static Path getQueryTempOutputPath(Configuration conf, JobDetails jobDetails) {
+    // Honor HS2's resolved writeMethod from JobDetails when present so task and committer output
+    // paths always agree with HS2 and cannot be redirected by a mismatched JobConf.
+    String writeMethod = jobDetails.getWriteMethod();
+    if (writeMethod == null) {
+      writeMethod = HiveBigQueryConfig.from(conf, jobDetails.getTableProperties()).getWriteMethod();
+    }
+    return getQueryTempOutputPath(
+        conf, jobDetails.getTableProperties(), jobDetails.getHmsDbTableName(), writeMethod);
   }
 
   public static Path getQueryTempOutputPath(
       Configuration conf, Properties tableProperties, String hmsDbTableName) {
+    HiveBigQueryConfig opts = HiveBigQueryConfig.from(conf, tableProperties);
+    return getQueryTempOutputPath(conf, tableProperties, hmsDbTableName, opts.getWriteMethod());
+  }
+
+  private static Path getQueryTempOutputPath(
+      Configuration conf, Properties tableProperties, String hmsDbTableName, String writeMethod) {
     // Direct method writes stream ref files in workdir, indirect method writes Avro files
     // to GCS.
-    HiveBigQueryConfig opts = HiveBigQueryConfig.from(conf, tableProperties);
-    if (opts.getWriteMethod().equals(HiveBigQueryConfig.WRITE_METHOD_DIRECT)) {
-      return new Path(getQueryWorkDir(conf), hmsDbTableName);
-    } else {
+    if (HiveBigQueryConfig.WRITE_METHOD_DIRECT.equals(writeMethod)) {
+      return resolveChildPath(getQueryWorkDir(conf), hmsDbTableName, "Hive table name");
+    } else if (HiveBigQueryConfig.WRITE_METHOD_INDIRECT.equals(writeMethod)) {
+      HiveBigQueryConfig opts = HiveBigQueryConfig.from(conf, tableProperties);
       String parentPath =
           Preconditions.checkNotNull(
               opts.getTempGcsPath(),
               String.format(
                   "Missing property `%s` for indirect write job",
                   HiveBigQueryConfig.TEMP_GCS_PATH_KEY));
-      return new Path(getQuerySubDir(conf, parentPath), hmsDbTableName);
+      return resolveChildPath(getQuerySubDir(conf, parentPath), hmsDbTableName, "Hive table name");
+    } else {
+      throw new IllegalArgumentException("Invalid write method: " + writeMethod);
     }
   }
 
@@ -144,13 +219,11 @@ public class JobUtils {
    */
   public static Path getTaskWriterOutputFile(
       Configuration conf, JobDetails jobDetails, String taskID, String writerId, String suffix) {
-    Path tempOutputPath =
-        JobUtils.getQueryTempOutputPath(
-            conf, jobDetails.getTableProperties(), jobDetails.getHmsDbTableName());
-    return new Path(
-        tempOutputPath,
+    Path tempOutputPath = JobUtils.getQueryTempOutputPath(conf, jobDetails);
+    String fileName =
         String.format(
-            "%s_%s_%s.%s", getTableIdPrefix(jobDetails.getTableId()), taskID, writerId, suffix));
+            "%s_%s_%s.%s", getTableIdPrefix(jobDetails.getTableId()), taskID, writerId, suffix);
+    return resolveChildPath(tempOutputPath, fileName, "task output file name");
   }
 
   /** Return the name prefix for the temp file. */

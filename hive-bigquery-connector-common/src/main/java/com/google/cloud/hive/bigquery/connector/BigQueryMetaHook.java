@@ -279,6 +279,7 @@ public class BigQueryMetaHook {
         }
         JobDetails jobDetails = JobDetails.readJobDetailsFile(conf, hmsDbTableName);
         jobDetails.setBigquerySchema(tableSchema);
+        jobDetails.setWriteMethod(opts.getWriteMethod());
         if (opts.getWriteMethod().equals(HiveBigQueryConfig.WRITE_METHOD_INDIRECT)) {
           BigQueryStorageHandlerBase.configureJobDetailsForIndirectWrite(
               opts, jobDetails, injector.getInstance(BigQueryCredentialsSupplier.class));
