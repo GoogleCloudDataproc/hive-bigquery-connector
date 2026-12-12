@@ -26,6 +26,7 @@ import com.google.cloud.bigquery.connector.common.BigQueryUtil;
 import com.google.cloud.bigquery.connector.common.ComparisonResult;
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConfig;
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConnectorModule;
+import com.google.cloud.hive.bigquery.connector.config.TablePropertiesValidator;
 import com.google.cloud.hive.bigquery.connector.input.BigQueryInputFormat;
 import com.google.cloud.hive.bigquery.connector.output.BigQueryOutputCommitter;
 import com.google.cloud.hive.bigquery.connector.output.BigQueryOutputFormat;
@@ -43,6 +44,7 @@ import java.util.Collections;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
+import java.util.SortedSet;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.hive.conf.HiveConf;
 import org.apache.hadoop.hive.conf.HiveConf.ConfVars;
@@ -204,8 +206,33 @@ public abstract class BigQueryStorageHandlerBase
     }
   }
 
+  /**
+   * Returns the error for a table that has denied properties. Hive versions that don't allow ALTER
+   * TABLE on non-native tables (Hive 1.x and 2.x) override this so it doesn't suggest ALTER TABLE.
+   */
+  protected String getDeniedTablePropertiesMessage(String tableName, SortedSet<String> deniedKeys) {
+    return TablePropertiesValidator.readWriteErrorMessage(tableName, deniedKeys);
+  }
+
+  /**
+   * Fails the query if the table has properties that must only come from the cluster configuration.
+   *
+   * <p>Hive calls the configure*JobProperties methods at compile time on HiveServer2, before it
+   * copies the table properties into the job configuration. On executors, a table property can't be
+   * told apart from a cluster setting.
+   */
+  protected void validateTableProperties(TableDesc tableDesc) {
+    SortedSet<String> deniedKeys =
+        TablePropertiesValidator.findDeniedKeys(tableDesc.getProperties());
+    if (!deniedKeys.isEmpty()) {
+      throw new IllegalArgumentException(
+          getDeniedTablePropertiesMessage(tableDesc.getTableName(), deniedKeys));
+    }
+  }
+
   @Override
   public void configureOutputJobProperties(TableDesc tableDesc, Map<String, String> jobProperties) {
+    validateTableProperties(tableDesc);
     Properties tableProperties = tableDesc.getProperties();
 
     // Special treatment for HCatalog
@@ -300,6 +327,7 @@ public abstract class BigQueryStorageHandlerBase
 
   @Override
   public void configureInputJobProperties(TableDesc tableDesc, Map<String, String> jobProperties) {
+    validateTableProperties(tableDesc);
     // Special case for HCatalog
     if (tableDesc.getJobProperties() != null
         && tableDesc.getJobProperties().containsKey(HCatConstants.HCAT_KEY_JOB_INFO)) {
