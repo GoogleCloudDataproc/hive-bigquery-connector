@@ -76,6 +76,7 @@ public final class TablePropertiesValidator {
           HiveBigQueryConfig.THIS_IS_AN_OUTPUT_JOB,
           HiveBigQueryConfig.QUERY_ID,
           HCatalogUtils.HCAT_OUTPUT_SCHEMA,
+          CredentialsDigest.DIGEST_KEY,
           // Write-mode and staging options are read only from cluster/session configuration
           HiveBigQueryConfig.TEMP_GCS_PATH_KEY,
           HiveBigQueryConfig.WRITE_METHOD_KEY,

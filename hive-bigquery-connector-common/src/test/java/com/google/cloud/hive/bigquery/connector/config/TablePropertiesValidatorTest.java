@@ -52,6 +52,7 @@ public class TablePropertiesValidatorTest {
       "...this.is.an.output.job...",
       "bq.connector.query.id",
       "hcat.output.schema",
+      "bq.connector.credentials.digest",
       "bq.temp.gcs.path",
       "bq.write.method",
       "bq.write.at.least.once",
