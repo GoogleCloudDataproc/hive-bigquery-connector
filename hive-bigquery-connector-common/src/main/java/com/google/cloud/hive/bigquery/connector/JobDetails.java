@@ -96,6 +96,19 @@ public class JobDetails {
     this.writeMethod = writeMethod;
   }
 
+  /**
+   * Returns the HS2-resolved write method persisted in this job details file, throwing if it is
+   * missing or invalid (never falling back to the task or committer {@code JobConf}).
+   */
+  public String getValidatedWriteMethod() {
+    if (HiveBigQueryConfig.WRITE_METHOD_DIRECT.equals(writeMethod)
+        || HiveBigQueryConfig.WRITE_METHOD_INDIRECT.equals(writeMethod)) {
+      return writeMethod;
+    }
+    throw new IllegalArgumentException(
+        "Invalid or missing write method in job details: " + writeMethod);
+  }
+
   public Schema getBigquerySchema() {
     if (bigquerySchema == null && bigquerySchemaJSON != null) {
       bigquerySchema = BigQueryUtils.loadSchemaFromJSON(bigquerySchemaJSON);
@@ -141,9 +154,8 @@ public class JobDetails {
       JobUtils.deleteJobDetailsDir(conf, this);
       // Delete the query work dir if it's now empty
       FileSystemUtils.deleteIfEmpty(conf, JobUtils.getQueryWorkDir(conf));
-      if (writeMethod.equals(HiveBigQueryConfig.WRITE_METHOD_INDIRECT)) {
-        Path tempOutputPath =
-            JobUtils.getQueryTempOutputPath(conf, getTableProperties(), getHmsDbTableName());
+      if (HiveBigQueryConfig.WRITE_METHOD_INDIRECT.equals(writeMethod)) {
+        Path tempOutputPath = JobUtils.getQueryTempOutputPath(conf, this);
         // Delete Avro files from GCS
         LOG.info("Deleting job temporary output directory {}", conf);
         FileSystemUtils.deleteDir(conf, tempOutputPath);

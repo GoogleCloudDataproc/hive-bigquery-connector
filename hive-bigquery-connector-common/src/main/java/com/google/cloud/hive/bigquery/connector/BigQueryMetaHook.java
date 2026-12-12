@@ -26,6 +26,7 @@ import com.google.cloud.bigquery.connector.common.BigQueryCredentialsSupplier;
 import com.google.cloud.bigquery.connector.common.BigQueryUtil;
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConfig;
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConnectorModule;
+import com.google.cloud.hive.bigquery.connector.config.TablePropertiesValidator;
 import com.google.cloud.hive.bigquery.connector.output.BigQueryOutputCommitter;
 import com.google.cloud.hive.bigquery.connector.output.OutputCommitterUtils;
 import com.google.cloud.hive.bigquery.connector.utils.JobUtils;
@@ -162,12 +163,31 @@ public class BigQueryMetaHook {
   }
 
   /**
+   * Throws if the table or SerDe parameters contain properties that must only come from the cluster
+   * configuration, such as credentials or impersonation settings. Runs before any BigQuery client
+   * is built from the table parameters.
+   */
+  public static void assertNoDeniedTableProperties(Table table) throws MetaException {
+    Map<String, String> serdeParameters = null;
+    if (table.getSd() != null && table.getSd().getSerdeInfo() != null) {
+      serdeParameters = table.getSd().getSerdeInfo().getParameters();
+    }
+    SortedSet<String> deniedKeys =
+        TablePropertiesValidator.findDeniedKeys(table.getParameters(), serdeParameters);
+    if (!deniedKeys.isEmpty()) {
+      throw new MetaException(TablePropertiesValidator.createOrAlterErrorMessage(deniedKeys));
+    }
+  }
+
+  /**
    * Performs required validations prior to creating the table
    *
    * @param table Represents hive table object
    * @throws MetaException if table metadata violates the constraints
    */
   public void preCreateTable(Table table) throws MetaException {
+    assertNoDeniedTableProperties(table);
+
     // Make sure the specified types are supported
     validateHiveTypes(table.getSd().getCols());
 
@@ -279,6 +299,7 @@ public class BigQueryMetaHook {
         }
         JobDetails jobDetails = JobDetails.readJobDetailsFile(conf, hmsDbTableName);
         jobDetails.setBigquerySchema(tableSchema);
+        jobDetails.setWriteMethod(opts.getWriteMethod());
         if (opts.getWriteMethod().equals(HiveBigQueryConfig.WRITE_METHOD_INDIRECT)) {
           BigQueryStorageHandlerBase.configureJobDetailsForIndirectWrite(
               opts, jobDetails, injector.getInstance(BigQueryCredentialsSupplier.class));

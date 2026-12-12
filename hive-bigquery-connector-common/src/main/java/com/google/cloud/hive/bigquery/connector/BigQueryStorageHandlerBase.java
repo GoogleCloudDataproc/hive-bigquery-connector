@@ -24,8 +24,10 @@ import com.google.cloud.bigquery.connector.common.BigQueryConnectorException.Inv
 import com.google.cloud.bigquery.connector.common.BigQueryCredentialsSupplier;
 import com.google.cloud.bigquery.connector.common.BigQueryUtil;
 import com.google.cloud.bigquery.connector.common.ComparisonResult;
+import com.google.cloud.hive.bigquery.connector.config.CredentialsDigest;
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConfig;
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConnectorModule;
+import com.google.cloud.hive.bigquery.connector.config.TablePropertiesValidator;
 import com.google.cloud.hive.bigquery.connector.input.BigQueryInputFormat;
 import com.google.cloud.hive.bigquery.connector.output.BigQueryOutputCommitter;
 import com.google.cloud.hive.bigquery.connector.output.BigQueryOutputFormat;
@@ -39,13 +41,16 @@ import com.google.common.base.Preconditions;
 import com.google.inject.Guice;
 import com.google.inject.Injector;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
+import java.util.SortedSet;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.hive.conf.HiveConf;
 import org.apache.hadoop.hive.conf.HiveConf.ConfVars;
+import org.apache.hadoop.hive.metastore.api.hive_metastoreConstants;
 import org.apache.hadoop.hive.ql.hooks.ExecuteWithHookContext;
 import org.apache.hadoop.hive.ql.metadata.HiveException;
 import org.apache.hadoop.hive.ql.metadata.HiveStorageHandler;
@@ -53,16 +58,20 @@ import org.apache.hadoop.hive.ql.metadata.HiveStoragePredicateHandler;
 import org.apache.hadoop.hive.ql.plan.ExprNodeDesc;
 import org.apache.hadoop.hive.ql.plan.ExprNodeGenericFuncDesc;
 import org.apache.hadoop.hive.ql.plan.TableDesc;
+import org.apache.hadoop.hive.ql.plan.TableScanDesc;
 import org.apache.hadoop.hive.ql.security.authorization.DefaultHiveAuthorizationProvider;
 import org.apache.hadoop.hive.ql.security.authorization.HiveAuthorizationProvider;
 import org.apache.hadoop.hive.serde2.AbstractSerDe;
 import org.apache.hadoop.hive.serde2.Deserializer;
 import org.apache.hadoop.hive.serde2.objectinspector.StructObjectInspector;
+import org.apache.hadoop.io.Text;
 import org.apache.hadoop.mapred.InputFormat;
 import org.apache.hadoop.mapred.JobConf;
 import org.apache.hadoop.mapred.JobContext;
 import org.apache.hadoop.mapred.OutputFormat;
+import org.apache.hadoop.security.Credentials;
 import org.apache.hive.hcatalog.common.HCatConstants;
+import org.apache.hive.hcatalog.mapreduce.InputJobInfo;
 import org.apache.hive.hcatalog.mapreduce.OutputJobInfo;
 
 /** Main entrypoint for Hive/BigQuery interactions. */
@@ -136,19 +145,24 @@ public abstract class BigQueryStorageHandlerBase
   /** Note: This function does not get called when using HCatalog. */
   @Override
   public void configureJobConf(TableDesc tableDesc, JobConf jobConf) {
-    String engine = HiveConf.getVar(conf, HiveConf.ConfVars.HIVE_EXECUTION_ENGINE).toLowerCase();
-    if ((engine.equals("tez") && HiveUtils.enableCommitterInTez(conf))) {
+    // Hive calls configureJobConf for both input and output tables in a job. Only
+    // configureOutputJobProperties records DIGEST_KEY on tableDesc's job properties, so checking
+    // for it ensures input tables never attach BigQueryOutputCommitter or register themselves in
+    // bq.output.tables (even after an earlier write in the same session).
+    boolean isBigQueryOutputTable =
+        tableDesc != null
+            && tableDesc.getJobProperties() != null
+            && tableDesc.getJobProperties().containsKey(CredentialsDigest.DIGEST_KEY);
+    if (!isBigQueryOutputTable) {
+      return;
+    }
+    String engine = HiveConf.getVar(conf, HiveConf.ConfVars.HIVE_EXECUTION_ENGINE);
+    if ("tez".equalsIgnoreCase(engine) && HiveUtils.enableCommitterInTez(conf)) {
       // This version of Hive enables tez committer HIVE-24629
       conf.set(HiveBigQueryConfig.HADOOP_COMMITTER_CLASS_KEY, NoOpCommitter.class.getName());
-    } else if (engine.equals("mr")) {
-      if (conf.get(HiveBigQueryConfig.THIS_IS_AN_OUTPUT_JOB, "false").equals("true")) {
-        // Only set the OutputCommitter class if we're dealing with an actual output job,
-        // i.e. where data gets written to BigQuery. Otherwise, the "mr" engine will call
-        // the OutputCommitter.commitJob() method even for some queries
-        // (e.g. "select count(*)") that aren't actually supposed to output data.
-        jobConf.set(
-            HiveBigQueryConfig.HADOOP_COMMITTER_CLASS_KEY, BigQueryOutputCommitter.class.getName());
-      }
+    } else if ("mr".equalsIgnoreCase(engine)) {
+      jobConf.set(
+          HiveBigQueryConfig.HADOOP_COMMITTER_CLASS_KEY, BigQueryOutputCommitter.class.getName());
     }
     // Keep track of the table so we can properly clean things up later in the output committer
     registerOutputTable(tableDesc);
@@ -204,9 +218,101 @@ public abstract class BigQueryStorageHandlerBase
     }
   }
 
+  /**
+   * Returns the error for a table that has denied properties. Hive versions that don't allow ALTER
+   * TABLE on non-native tables (Hive 1.x and 2.x) override this so it doesn't suggest ALTER TABLE.
+   */
+  protected String getDeniedTablePropertiesMessage(String tableName, SortedSet<String> deniedKeys) {
+    return TablePropertiesValidator.readWriteErrorMessage(tableName, deniedKeys);
+  }
+
+  /**
+   * Fails the query if the table has properties that must only come from the cluster configuration.
+   *
+   * <p>Hive calls the configure*JobProperties methods at compile time on HiveServer2, before it
+   * copies the table properties into the job configuration. On executors, a table property can't be
+   * told apart from a cluster setting. Tables that name the connector's input or output format
+   * directly, without the storage handler, skip this method: BigQueryInputFormat and
+   * BigQueryOutputFormat refuse to run for them (see {@link StorageHandlerCheck}). HCatalog doesn't
+   * copy the table properties into the job configuration, but it does copy the job properties,
+   * which is why the storage handler is also recorded there.
+   */
+  protected void validateTableProperties(TableDesc tableDesc, boolean allowClearedFilter) {
+    Properties tableProperties = tableDesc.getProperties();
+    SortedSet<String> deniedKeys = TablePropertiesValidator.findDeniedKeys(tableProperties);
+    if (allowClearedFilter
+        && tableProperties != null
+        && "".equals(tableProperties.getProperty(TableScanDesc.FILTER_EXPR_CONF_STR))) {
+      // configureInputJobProperties sets FILTER_EXPR_CONF_STR="" on tableDesc.getProperties()
+      // so Hive's copyTablePropertiesToConf wipes any value leaked by another table in a shared
+      // MapReduce JobConf (e.g. a self-join where Hive skips pushFilters). Hive 3 calls
+      // configureInputJobCredentials on the same TableDesc afterwards (and Hive may call
+      // configureInputJobProperties more than once), so ignore that exact empty sentinel on reads.
+      deniedKeys.remove(TableScanDesc.FILTER_EXPR_CONF_STR);
+    }
+    if (!deniedKeys.isEmpty()) {
+      throw new IllegalArgumentException(
+          getDeniedTablePropertiesMessage(tableDesc.getTableName(), deniedKeys));
+    }
+  }
+
+  /**
+   * Validates the table, then records the job secrets that BigQueryInputFormat requires on Hive 3
+   * (see {@link StorageHandlerCheck#checkAndClaimSplitConf}). Called from Hive 3's
+   * configureInputJobCredentials().
+   */
+  protected void validateTableAndRecordReadJobSecrets(
+      TableDesc tableDesc, Map<String, String> jobSecrets) {
+    validateTableProperties(tableDesc, /* allowClearedFilter= */ true);
+    jobSecrets.putAll(StorageHandlerCheck.createReadJobSecrets(conf, tableDesc.getProperties()));
+  }
+
+  /**
+   * HCatalog calls configureInputJobProperties() but not configureInputJobCredentials(), so on Hive
+   * 3 the job secrets are added to its job configuration's credentials directly. Only HCatalog's
+   * HCatUtil.getInputJobProperties() puts the HCatalog job info in the table descriptor's job
+   * properties (table properties can't, and the key is a denied table property anyway), and it
+   * configures the storage handler with the HCatalog job's own configuration.
+   */
+  private void recordReadJobSecretsForHCatalog(TableDesc tableDesc) {
+    if (!StorageHandlerCheck.usesJobSecrets()
+        || tableDesc.getJobProperties() == null
+        || !tableDesc.getJobProperties().containsKey(HCatConstants.HCAT_KEY_JOB_INFO)) {
+      return;
+    }
+    if (!(conf instanceof JobConf)) {
+      throw new IllegalArgumentException(
+          "Reading a BigQuery table through HCatalog on Hive 3 requires a JobConf (for example,"
+              + " pass a MapReduce Job or JobConf to HCatInputFormat.setInput) so the connector"
+              + " can record its read job secrets.");
+    }
+    JobConf jobConf = (JobConf) conf;
+    Map<String, String> hiveConfOverrides =
+        HiveCompat.getInstance().getHCatalogHiveConfOverrides(jobConf);
+    Credentials credentials = jobConf.getCredentials();
+    for (Map.Entry<String, String> secret :
+        StorageHandlerCheck.createReadJobSecrets(
+                jobConf, tableDesc.getProperties(), hiveConfOverrides)
+            .entrySet()) {
+      credentials.addSecretKey(
+          new Text(secret.getKey()), secret.getValue().getBytes(StandardCharsets.UTF_8));
+    }
+  }
+
   @Override
   public void configureOutputJobProperties(TableDesc tableDesc, Map<String, String> jobProperties) {
+    validateTableProperties(tableDesc, /* allowClearedFilter= */ false);
     Properties tableProperties = tableDesc.getProperties();
+    if (jobProperties != null) {
+      jobProperties.put(
+          hive_metastoreConstants.META_TABLE_STORAGE, StorageHandlerCheck.STORAGE_HANDLER_CLASS);
+      // conf is the session's configuration, before Hive adds any table's properties to it. Hive
+      // applies job properties after table properties, so another table in the query can't
+      // override this. See CredentialsDigest.
+      jobProperties.put(
+          CredentialsDigest.DIGEST_KEY,
+          CredentialsDigest.compute(conf, CredentialsDigest.Scope.WRITE));
+    }
 
     // Special treatment for HCatalog
     if (conf.get(HCatalogUtils.HCAT_OUTPUT_ID_HASH) != null
@@ -217,12 +323,6 @@ public abstract class BigQueryStorageHandlerBase
       // This appears to be the case when HCatalog configures the OutputCommitter.
       conf.set("name", (String) tableDesc.getProperties().get("name"));
       return;
-    }
-
-    String engine = HiveConf.getVar(conf, HiveConf.ConfVars.HIVE_EXECUTION_ENGINE).toLowerCase();
-    if (engine.equals("mr")) {
-      // A workaround for mr mode, as MapRedTask.execute resets mapred.output.committer.class
-      conf.set(HiveBigQueryConfig.THIS_IS_AN_OUTPUT_JOB, "true");
     }
 
     // Figure out the Hive table's corresponding BigQuery schema
@@ -300,14 +400,82 @@ public abstract class BigQueryStorageHandlerBase
 
   @Override
   public void configureInputJobProperties(TableDesc tableDesc, Map<String, String> jobProperties) {
-    // Special case for HCatalog
-    if (tableDesc.getJobProperties() != null
-        && tableDesc.getJobProperties().containsKey(HCatConstants.HCAT_KEY_JOB_INFO)) {
-      // Set the table properties in the Hadoop conf. Hive normally does this automatically, however
-      // this doesn't get done when using HCatalog (e.g. with Pig), so we do it explicitly here.
-      for (String property : tableDesc.getProperties().stringPropertyNames()) {
-        conf.set(property, tableDesc.getProperties().getProperty(property));
+    validateTableProperties(tableDesc, /* allowClearedFilter= */ true);
+    Properties tableProperties = tableDesc.getProperties();
+    boolean isHCatalogInput =
+        tableDesc.getJobProperties() != null
+            && tableDesc.getJobProperties().containsKey(HCatConstants.HCAT_KEY_JOB_INFO);
+    boolean canDeserializeInConfigure =
+        HiveCompat.getInstance().canDeserializeInputJobInfoInConfigure();
+    Configuration digestConf = conf;
+    if (!canDeserializeInConfigure) {
+      String hcatMarker = isHCatalogInput ? "true" : "false";
+      digestConf = new Configuration(conf);
+      digestConf.set(CredentialsDigest.HCAT_INPUT_MARKER_KEY, hcatMarker);
+      if (jobProperties != null) {
+        jobProperties.put(CredentialsDigest.HCAT_INPUT_MARKER_KEY, hcatMarker);
       }
+    }
+    if (jobProperties != null) {
+      CredentialsDigest.pinReadTableProperties(tableProperties, jobProperties);
+      jobProperties.put(
+          hive_metastoreConstants.META_TABLE_STORAGE, StorageHandlerCheck.STORAGE_HANDLER_CLASS);
+      jobProperties.put(
+          CredentialsDigest.READ_DIGEST_KEY,
+          CredentialsDigest.compute(digestConf, tableProperties, CredentialsDigest.Scope.READ));
+      if (!StorageHandlerCheck.usesJobSecrets()) {
+        // On Hive 1 and 2 (no job secrets), store the pre-overlay read session snapshot in
+        // jobProperties so MR split computation can restore newjob after this table's splits.
+        // On Hive 3 this snapshot is stored in jobSecrets instead.
+        jobProperties.put(
+            CredentialsDigest.READ_SESSION_VALUES_KEY,
+            CredentialsDigest.encodeReadSessionValues(conf));
+      }
+    }
+    // Special case for HCatalog: HCatalog puts InputJobInfo in tableDesc.getJobProperties()
+    // in-process (table properties can't populate TableDesc.jobProperties, and the key is a denied
+    // table property anyway). On Hive 2+, extract the needed table properties and schema/location
+    // properties into jobProperties once here so BigQueryInputFormat never has to deserialize
+    // mapreduce.lib.hcat.job.info from the job configuration at split or task time. On Hive 1.2.1,
+    // HCatalog hasn't populated InputJobInfo.partitions yet (deserializing would NPE), so we copy
+    // table properties here and defer InputJobInfo extraction to BigQueryInputFormat behind the
+    // signed bq.connector.hcat.input marker.
+    if (isHCatalogInput) {
+      if (jobProperties != null) {
+        if (tableProperties != null) {
+          for (String property : tableProperties.stringPropertyNames()) {
+            String trimmedProperty = property.trim();
+            if (!trimmedProperty.equals(hive_metastoreConstants.META_TABLE_STORAGE)
+                && !trimmedProperty.equals(CredentialsDigest.DIGEST_KEY)
+                && !trimmedProperty.equals(CredentialsDigest.READ_DIGEST_KEY)
+                && !trimmedProperty.equals(CredentialsDigest.SPLIT_CLAIM_KEY)
+                && !trimmedProperty.equals(CredentialsDigest.SPLIT_DIGEST_KEY)
+                && !trimmedProperty.equals(CredentialsDigest.HCAT_INPUT_MARKER_KEY)
+                && !trimmedProperty.equals(CredentialsDigest.READ_SESSION_VALUES_KEY)
+                && !trimmedProperty.equals(TableScanDesc.FILTER_EXPR_CONF_STR)) {
+              jobProperties.put(property, tableProperties.getProperty(property));
+            }
+          }
+        }
+        if (canDeserializeInConfigure) {
+          String serializedInputJobInfo =
+              tableDesc.getJobProperties().get(HCatConstants.HCAT_KEY_JOB_INFO);
+          InputJobInfo inputJobInfo =
+              HCatalogUtils.deserializeHCatalogInputJobInfo(serializedInputJobInfo);
+          if (inputJobInfo != null && inputJobInfo.getTableInfo() != null) {
+            HCatalogUtils.putTableInfoJobProperties(jobProperties, inputJobInfo.getTableInfo());
+          }
+        }
+      }
+      recordReadJobSecretsForHCatalog(tableDesc);
+    }
+    if (tableProperties != null) {
+      // Clear any serialized filter left in a shared MR/Tez JobConf by another table when
+      // HiveInputFormat skips pushFilters (for example, on a self-join where aliases.size() > 1).
+      // HiveInputFormat.addSplitsForGroup copies tableDesc.getProperties() unconditionally before
+      // pushFilters, whereas FetchOperator copies it fill-only after pushFilters, so legitimate
+      // WHERE filters are preserved on both paths.
+      tableProperties.setProperty(TableScanDesc.FILTER_EXPR_CONF_STR, "");
     }
   }
 

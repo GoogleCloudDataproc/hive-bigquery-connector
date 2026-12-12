@@ -98,4 +98,9 @@ public class Hive1Compat extends HiveCompat {
   public ExprNodeGenericFuncDesc deserializeExpression(String s) {
     return Utilities.deserializeExpression(s);
   }
+
+  @Override
+  public boolean canDeserializeInputJobInfoInConfigure() {
+    return false;
+  }
 }

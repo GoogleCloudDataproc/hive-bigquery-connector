@@ -16,12 +16,15 @@
 package com.google.cloud.hive.bigquery.connector;
 
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConfig;
+import com.google.cloud.hive.bigquery.connector.config.TablePropertiesValidator;
 import com.google.cloud.hive.bigquery.connector.utils.hive.HiveUtils;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.SortedSet;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.hive.common.StatsSetupConst;
 import org.apache.hadoop.hive.metastore.DefaultHiveMetaHook;
+import org.apache.hadoop.hive.metastore.api.EnvironmentContext;
 import org.apache.hadoop.hive.metastore.api.FieldSchema;
 import org.apache.hadoop.hive.metastore.api.MetaException;
 import org.apache.hadoop.hive.metastore.api.Table;
@@ -89,6 +92,34 @@ public class Hive3BigQueryMetaHook extends DefaultHiveMetaHook implements Metaho
   @Override
   public void preCreateTable(Table table) throws MetaException {
     metahook.preCreateTable(table);
+  }
+
+  @Override
+  public void preAlterTable(Table table, EnvironmentContext context) throws MetaException {
+    // Keeps Hive's own rule that only ADDPROPS and DROPPROPS are allowed on non-native tables. That
+    // rule also rejects ALTER TABLE ... SET SERDEPROPERTIES.
+    super.preAlterTable(table, context);
+    String alterOpType =
+        context == null || context.getProperties() == null
+            ? null
+            : context.getProperties().get(ALTER_TABLE_OPERATION_TYPE);
+    if ("DROPPROPS".equals(alterOpType)) {
+      // UNSET TBLPROPERTIES only removes keys. Allow it even if other denied keys remain, so that
+      // owners of existing tables can remove them one at a time.
+      return;
+    }
+    if ("ADDPROPS".equals(alterOpType)) {
+      // Only the table parameters are checked, not the SerDe parameters: ADDPROPS can't alter
+      // SerDe parameters, and checking them would block setting 'EXTERNAL'='TRUE' on a managed
+      // table that already has denied SerDe properties (the remediation step before dropping it).
+      SortedSet<String> deniedKeys = TablePropertiesValidator.findDeniedKeys(table.getParameters());
+      if (!deniedKeys.isEmpty()) {
+        throw new MetaException(TablePropertiesValidator.createOrAlterErrorMessage(deniedKeys));
+      }
+      return;
+    }
+    // Direct Thrift alter_table calls (with no alterTableOpType) can modify SerDe parameters too.
+    BigQueryMetaHook.assertNoDeniedTableProperties(table);
   }
 
   @Override

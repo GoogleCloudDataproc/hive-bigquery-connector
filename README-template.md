@@ -714,6 +714,110 @@ There are multiple options to override the default behavior and to provide custo
   with the `bq.access.token` configuration property. You can generate an access token by running
   `gcloud auth application-default print-access-token`.
 
+### Security
+
+Set credential and impersonation properties only in the cluster configuration (for example,
+`hive-site.xml` or Dataproc cluster properties). The connector rejects tables whose `TBLPROPERTIES`
+or `SERDEPROPERTIES` contain any of the following, because anyone who can create or alter a table
+could otherwise choose the credentials used by everyone who queries it. Keys are matched ignoring
+case and leading or trailing whitespace:
+
+* Keys that start with `bq.credentials.`, `bq.access.token`, `bq.impersonation.`, `bq.work.dir.`,
+  `fs.`, `google.cloud.`, `hadoop.security.`, `mapreduce.job.credentials.`, `mapreduce.lib.hcat`,
+  `hive.bq.connector.`, `hive.io.filter.`, `hive.security.`, or `hive.added.`. This covers the GCS
+  connector's credentials, endpoints, proxies, and file system classes, Hadoop credential providers,
+  serialized Hive filter expressions, added JARs/files, and HCatalog job info objects.
+* The connector's internal and cluster-only write keys `bq.output.tables`, `bq.create.tables`,
+  `...this.is.an.output.job...`, `bq.connector.query.id`, `hcat.output.schema`,
+  `bq.connector.credentials.digest`, `bq.connector.read.digest`, `bq.connector.split.claim`,
+  `bq.connector.split.digest`, `bq.connector.hcat.input`, `bq.connector.read.session.values`,
+  `bq.temp.gcs.path`, `bq.write.method`, and `bq.write.at.least.once`.
+* Hive and Hadoop query plan, code-loading, hook, committer, work-directory, query-ID, and
+  serialization keys: `hive.exec.plan`, `hive.rpc.query.plan`, `has.map.work`, `has.reduce.work`,
+  `sarg.pushdown`, `hive.aux.jars.path`, `hive.reloadable.aux.jars.path`, `hive.jar.path`,
+  `hive.jar.directory`, `hive.exec.pre.hooks`, `hive.exec.post.hooks`, `hive.exec.failure.hooks`,
+  `hive.exec.driver.run.hooks`, `hive.query.lifetime.hooks`, `hive.semantic.analyzer.hook`,
+  `hive.io.exception.handlers`, `hive.execution.engine`, `mapred.output.committer.class`,
+  `mapreduce.outputcommitter.class`, `hive.tez.mapreduce.output.committer.class`, `hadoop.tmp.dir`,
+  `hive.query.id`, `pig.script.id`, `pig.job.submitted.timestamp`, `mapreduce.workflow.id`,
+  `io.serializations`, and `io.compression.codecs`.
+
+`CREATE TABLE` and `ALTER TABLE ... SET TBLPROPERTIES` fail if they set any of these keys. Reads and
+writes of an existing table that has them fail with an error that lists the keys.
+
+To fix such a table, remove the keys with `ALTER TABLE ... UNSET TBLPROPERTIES (...)`.
+`SERDEPROPERTIES` can't be unset, so drop and recreate the table instead. For a managed table, first
+run `ALTER TABLE ... SET TBLPROPERTIES ('EXTERNAL'='TRUE')` so that dropping it doesn't delete the
+BigQuery table.
+
+Hive 1.x and 2.x don't allow `ALTER TABLE` on BigQuery tables at all. With those versions, remove
+the keys directly in the Hive metastore, or drop and recreate the table. Dropping a managed table
+also deletes its BigQuery table.
+
+The connector also fails a query if another table in it (for example, a table that doesn't use the
+BigQuery storage handler) sets credential or data-redirecting properties as table properties. To
+detect this, it compares the covered settings in the job configuration with those that HiveServer2
+had when it compiled the query:
+
+* For both reads and writes: every `bq.credentials.`, `bq.access.token*`, `bq.impersonation.`,
+  `bq.work.dir.`, `fs.gs.`, `google.cloud.`, and `hive.bq.connector.` property,
+  `hadoop.security.credential.provider.path`, and `fs.<scheme>.impl` /
+  `fs.AbstractFileSystem.<scheme>.impl`.
+* For reads: also `viewsEnabled`, `materializationProject`, `viewMaterializationProject`,
+  `materializationDataset`, `viewMaterializationDataset`, and
+  `materializationExpirationTimeInMinutes` (still allowed on the BigQuery table being read).
+* For writes: also `bq.temp.gcs.path`, `bq.write.method`, and `bq.write.at.least.once` (must only
+  be set in the cluster or session configuration, never on table properties).
+
+Keep cluster-level covered properties the same in the HiveServer2 and worker configurations, and
+don't add them to `hive.conf.hidden.list` (for example, `bq.credentials.key`,
+`fs.gs.encryption.key`, or `google.cloud.auth.service.account.json.keyfile`): Hive blanks hidden
+properties in job configurations, so such queries fail.
+
+If a write fails this check, the connector doesn't clean up, so temporary files of the `indirect`
+write method can stay in `bq.temp.gcs.path`. Set a lifecycle rule on that location to delete old
+files.
+
+The connector's input and output formats only work for tables created with
+`STORED BY 'com.google.cloud.hive.bigquery.connector.BigQueryStorageHandler'`.
+
+On Hive 3.x, the connector checks reads with job secrets that its storage handler records and that
+table properties can't set.
+
+Hive 1.x and 2.x have no job secrets, so there the connector relies on the job configuration, which
+table properties can change. On those versions, a user who can create tables could still name the
+connector's input format directly and imitate the storage handler's settings. With MapReduce, another
+table read in the same stage can also change the shared job configuration. On Hive 1.x and 2.x, only
+let trusted users create tables.
+
+On Hive 3.x, split computation also fails if the job configuration sets
+`mapreduce.job.credentials.json`, or sets `mapreduce.job.credentials.binary` to a file other than
+the one in the `HADOOP_TOKEN_FILE_LOCATION` environment variable, because these files can add job
+secrets.
+
+For Pig and HCatalog jobs, the connector only deserializes the classes that make up HCatalog's job
+information objects. On Hive 2.x and 3.x, it extracts metadata from `mapreduce.lib.hcat.job.info`
+once during `configureInputJobProperties` and never deserializes it during split computation or task
+execution. On Hive 1.x (where HCatalog hasn't populated `InputJobInfo.partitions` yet during
+`configureInputJobProperties`), allowlisted deserialization is deferred to `BigQueryInputFormat`
+only when the digest-protected `bq.connector.hcat.input` marker is set. On Hive 3.x, HCatalog
+readers must pass a MapReduce `Job` or `JobConf` (not a plain `Configuration`) to
+`HCatInputFormat.setInput` so the connector can record its read job secrets.
+
+To avoid Kryo deserialization of `hive.exec.plan` from shared MapReduce job configurations,
+MapReduce jobs select all columns of BigQuery tables (Tez, fetch tasks, and HCatalog still prune
+columns).
+
+To keep end users from changing these properties with `SET` statements, we also recommend that you:
+
+* Enable SQL standard based authorization or Apache Ranger in HiveServer2, so that users can only
+  `SET` properties that match `hive.security.authorization.sqlstd.confwhitelist`.
+* Add the credential and impersonation properties to `hive.conf.restricted.list`. Hive 3.x matches
+  this list by prefix. Hive 1.x and 2.x match whole names only, so per-user and per-group
+  impersonation properties can't be covered there.
+* Set a JVM-wide deserialization filter with `-Djdk.serialFilter` as defense in depth for HCatalog
+  jobs, which deserialize Java objects from the job configuration.
+
 ## Customer-managed encryption key (CMEK)
 
 You can provide a Cloud KMS key to be used to encrypt the destination table, for example when you
