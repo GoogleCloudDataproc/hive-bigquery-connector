@@ -25,22 +25,28 @@ import java.io.ObjectStreamClass;
 /**
  * Reads HCatalog job info objects ({@code InputJobInfo}, {@code OutputJobInfo}) from Java
  * serialization, but only resolves the classes those objects are made of. Any other class (for
- * example a deserialization gadget smuggled in through a configuration or table property) is
- * rejected before its {@code readObject} method can run.
+ * example a deserialization gadget smuggled in through a table property) is rejected before its
+ * {@code readObject} method can run.
  *
  * <p>This is a {@code resolveClass} override rather than an {@code ObjectInputFilter} so that it
  * works on Java 8.
  *
  * <p>Note on {@code InputJobInfo}: {@code InputJobInfo.readObject} reads its {@code partitions}
  * field through a nested {@code ObjectInputStream} that it creates itself, so this allowlist
- * doesn't apply to that nested stream on Java 8.
+ * doesn't apply to that nested stream on Java 8. For this reason, {@code BigQueryInputFormat} never
+ * deserializes {@code mapreduce.lib.hcat.job.info} from the job configuration at split or task
+ * time; {@code InputJobInfo} is only deserialized once in {@code configureInputJobProperties} from
+ * HCatalog's in-process {@code TableDesc.getJobProperties()} (where {@code partitions} hasn't been
+ * populated yet).
  *
  * <p>Accepted risk: the allowlist includes {@code ArrayList} and {@code HashMap}, so a crafted
  * object graph (for example deeply nested lists used as map keys) can make deserialization spend
  * time exponential in its depth computing hash codes. A per-stream depth limit isn't used because
  * BigQuery allows 15 levels of nested STRUCT fields and each level adds about 3 levels of depth to
  * the serialized schema ({@code HCatFieldSchema} -> {@code HCatSchema} -> {@code ArrayList}), so a
- * limit low enough to help would break Pig and HCatalog jobs on deeply nested tables.
+ * limit low enough to help would break Pig and HCatalog jobs on deeply nested tables. Reaching this
+ * code with a crafted value requires a session that can SET HCatalog properties (which already
+ * allows worse), since table properties are rejected before any query runs.
  */
 public class HCatalogObjectInputStream extends ObjectInputStream {
 

@@ -38,6 +38,7 @@ import org.apache.hadoop.hive.ql.udf.generic.*;
 import org.apache.hadoop.hive.serde2.objectinspector.*;
 import org.apache.hadoop.hive.serde2.objectinspector.primitive.*;
 import org.apache.hadoop.hive.serde2.typeinfo.*;
+import org.apache.hadoop.mapred.JobConf;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -535,4 +536,30 @@ public abstract class HiveCompat {
   }
 
   public abstract ExprNodeGenericFuncDesc deserializeExpression(String s);
+
+  /**
+   * Returns true if this Hive version supports storage handler job secrets ({@code
+   * configureInputJobCredentials} / {@code TableDesc.getJobSecrets}, added in Hive 3).
+   */
+  public boolean supportsJobSecrets() {
+    return false;
+  }
+
+  /**
+   * Returns the {@code hive-site.xml} overrides that HCatalog unpacks into the split job
+   * configuration during {@code HCatBaseInputFormat.getSplits}. Only Hive 3 does this.
+   */
+  public Map<String, String> getHCatalogHiveConfOverrides(JobConf jobConf) {
+    return Collections.emptyMap();
+  }
+
+  /**
+   * Returns true if HCatalog's {@code InputJobInfo} can safely be deserialized during {@code
+   * configureInputJobProperties}. On Hive 1.2.1, HCatalog calls {@code configureInputJobProperties}
+   * before setting {@code InputJobInfo.partitions}, and {@code InputJobInfo.readObject} throws a
+   * {@link NullPointerException} when {@code partitions} is null.
+   */
+  public boolean canDeserializeInputJobInfoInConfigure() {
+    return true;
+  }
 }

@@ -183,31 +183,6 @@ public abstract class HCatalogUtilsTestBase {
   }
 
   @Test
-  public void testGetHCatalogInputJobInfoFromConfRoundTripAndRejectsGadget() throws Exception {
-    Properties properties = new Properties();
-    properties.setProperty("some.property", "some value");
-    InputJobInfo original =
-        HCatalogJobInfoTestFactory.createInputJobInfo(createTable(), properties);
-    String serialized = HCatUtil.serialize(original);
-
-    InputJobInfo inputJobInfo =
-        HCatalogUtils.getHCatalogInputJobInfo(
-            confWith(HCatConstants.HCAT_KEY_JOB_INFO, serialized));
-    assertThat(inputJobInfo.getDatabaseName()).isEqualTo("default");
-    assertThat(inputJobInfo.getTableName()).isEqualTo("all_types");
-
-    String gadgetSerialized = HCatUtil.serialize(new Gadget());
-    RuntimeException exception =
-        assertThrows(
-            RuntimeException.class,
-            () ->
-                HCatalogUtils.getHCatalogInputJobInfo(
-                    confWith(HCatConstants.HCAT_KEY_JOB_INFO, gadgetSerialized)));
-    assertThat(exception).hasCauseThat().isInstanceOf(InvalidClassException.class);
-    assertThat(Gadget.deserialized).isFalse();
-  }
-
-  @Test
   public void testPutTableInfoJobPropertiesHandlesNullAndPresentLocation() throws Exception {
     Table tableWithoutLocation = createTable();
     InputJobInfo infoWithoutLocation =

@@ -38,21 +38,13 @@ public class HCatalogUtils {
   public static final String HCAT_OUTPUT_ID_HASH = "mapreduce.lib.hcatoutput.id";
   public static final String HCAT_OUTPUT_SCHEMA = "hcat.output.schema";
 
-  public static boolean isHCatalogInputJob(Configuration conf) {
-    return conf.get(HCatConstants.HCAT_KEY_JOB_INFO, "").trim().length() > 0;
-  }
-
   public static boolean isHCatalogOutputJob(Configuration conf) {
     return conf.get(HCatConstants.HCAT_KEY_OUTPUT_INFO, "").trim().length() > 0;
   }
 
-  /** Deserializes the HCatalog job information object from the Hadoop conf. */
-  public static InputJobInfo getHCatalogInputJobInfo(Configuration conf) {
-    return deserializeHCatalogInputJobInfo(conf.get(HCatConstants.HCAT_KEY_JOB_INFO));
-  }
-
   /**
-   * Deserializes an HCatalog {@link InputJobInfo} value through {@link HCatalogObjectInputStream}.
+   * Deserializes an HCatalog {@link InputJobInfo} value (from {@code tableDesc.getJobProperties()}
+   * during {@code configureInputJobProperties}).
    */
   public static InputJobInfo deserializeHCatalogInputJobInfo(String serialized) {
     return deserializeJobInfoValue(
@@ -112,7 +104,8 @@ public class HCatalogUtils {
 
   /**
    * Puts the Hive table schema and location properties needed by {@code BigQueryInputFormat} and
-   * its record readers into {@code jobProperties}.
+   * its record readers into {@code jobProperties}, which HCatalog copies into the split and task
+   * job configurations.
    */
   public static void putTableInfoJobProperties(
       Map<String, String> jobProperties, HCatTableInfo tableInfo) {
@@ -123,8 +116,10 @@ public class HCatalogUtils {
   }
 
   /**
-   * If we're using HCatalog, set some needed Hadoop conf properties. Those properties would
-   * otherwise already be set automatically by Hive outside of using HCatalog.
+   * Copies the Hive table schema and location properties from {@code tableInfo} into {@code conf}.
+   * Used only on Hive 1 (where {@code InputJobInfo} cannot be deserialized during {@code
+   * configureInputJobProperties} because {@code partitions} is null there) after {@code
+   * StorageHandlerCheck} has verified the read digest and {@code bq.connector.hcat.input} marker.
    */
   public static void updateHadoopConfForHCatalog(Configuration conf, HCatTableInfo tableInfo) {
     Properties properties = createProperties(tableInfo);

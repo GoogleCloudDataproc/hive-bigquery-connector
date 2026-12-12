@@ -24,14 +24,26 @@ import com.google.cloud.hive.bigquery.connector.input.BigQueryInputFormat;
 import com.google.cloud.hive.bigquery.connector.output.BigQueryOutputCommitter;
 import com.google.cloud.hive.bigquery.connector.output.BigQueryOutputFormat;
 import java.io.FileNotFoundException;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Properties;
 import org.apache.hadoop.conf.Configuration;
+import org.apache.hadoop.hive.metastore.api.FieldSchema;
+import org.apache.hadoop.hive.metastore.api.SerDeInfo;
+import org.apache.hadoop.hive.metastore.api.StorageDescriptor;
+import org.apache.hadoop.hive.metastore.api.Table;
+import org.apache.hadoop.hive.ql.exec.Utilities;
 import org.apache.hadoop.hive.ql.plan.TableDesc;
+import org.apache.hadoop.hive.ql.plan.TableScanDesc;
 import org.apache.hadoop.mapred.JobConf;
 import org.apache.hadoop.mapred.JobContextImpl;
 import org.apache.hadoop.mapreduce.JobID;
+import org.apache.hive.hcatalog.common.HCatConstants;
+import org.apache.hive.hcatalog.common.HCatUtil;
+import org.apache.hive.hcatalog.mapreduce.HCatalogJobInfoTestFactory;
+import org.apache.hive.hcatalog.mapreduce.InputJobInfo;
 import org.junit.jupiter.api.Test;
 
 public abstract class BigQueryStorageHandlerTestBase {
@@ -141,6 +153,15 @@ public abstract class BigQueryStorageHandlerTestBase {
         exception, "[ mapreduce.lib.hcat.job.info]", "(<the keys listed above>)");
   }
 
+  private static Configuration expectedReadDigestConf(Configuration conf, boolean isHCatalogInput) {
+    if (HiveCompat.getInstance().canDeserializeInputJobInfoInConfigure()) {
+      return conf;
+    }
+    Configuration copy = new Configuration(conf);
+    copy.set(CredentialsDigest.HCAT_INPUT_MARKER_KEY, isHCatalogInput ? "true" : "false");
+    return copy;
+  }
+
   @Test
   public void testConfigureInputJobPropertiesAllowsRegularProperties() {
     BigQueryStorageHandlerBase storageHandler = createConfiguredStorageHandler();
@@ -149,7 +170,55 @@ public abstract class BigQueryStorageHandlerTestBase {
             "bq.time.partition.field", "ts", "bq.clustered.fields", "text", "comment", "hello");
     Map<String, String> jobProperties = new HashMap<>();
     storageHandler.configureInputJobProperties(tableDesc, jobProperties);
-    assertThat(jobProperties).isEmpty();
+    // Recorded so that BigQueryInputFormat accepts the job, including HCatalog jobs, which copy the
+    // job properties (but not the table properties) into the job configuration
+    Map<String, String> expected = new HashMap<>();
+    expected.put("storage_handler", StorageHandlerCheck.STORAGE_HANDLER_CLASS);
+    expected.put(
+        CredentialsDigest.READ_DIGEST_KEY,
+        CredentialsDigest.compute(
+            expectedReadDigestConf(storageHandler.getConf(), false),
+            tableDesc.getProperties(),
+            CredentialsDigest.Scope.READ));
+    if (!HiveCompat.getInstance().canDeserializeInputJobInfoInConfigure()) {
+      expected.put(CredentialsDigest.HCAT_INPUT_MARKER_KEY, "false");
+    }
+    if (!StorageHandlerCheck.usesJobSecrets()) {
+      expected.put(
+          CredentialsDigest.READ_SESSION_VALUES_KEY,
+          CredentialsDigest.encodeReadSessionValues(storageHandler.getConf()));
+    }
+    assertThat(jobProperties).containsExactlyEntriesIn(expected);
+  }
+
+  @Test
+  public void testConfigureInputJobPropertiesPinsReadTablePropertiesAndOverlaysDigest() {
+    BigQueryStorageHandlerBase storageHandler = createConfiguredStorageHandler();
+    storageHandler.getConf().set("viewsEnabled", "false");
+    storageHandler.getConf().set("materializationDataset", "session_ds");
+    TableDesc tableDesc =
+        createTableDesc("viewsEnabled", "true", "materializationDataset", "view_ds");
+    Map<String, String> jobProperties = new HashMap<>();
+    storageHandler.configureInputJobProperties(tableDesc, jobProperties);
+    Map<String, String> expected = new HashMap<>();
+    expected.put("storage_handler", StorageHandlerCheck.STORAGE_HANDLER_CLASS);
+    expected.put("viewsEnabled", "true");
+    expected.put("materializationDataset", "view_ds");
+    expected.put(
+        CredentialsDigest.READ_DIGEST_KEY,
+        CredentialsDigest.compute(
+            expectedReadDigestConf(storageHandler.getConf(), false),
+            tableDesc.getProperties(),
+            CredentialsDigest.Scope.READ));
+    if (!HiveCompat.getInstance().canDeserializeInputJobInfoInConfigure()) {
+      expected.put(CredentialsDigest.HCAT_INPUT_MARKER_KEY, "false");
+    }
+    if (!StorageHandlerCheck.usesJobSecrets()) {
+      expected.put(
+          CredentialsDigest.READ_SESSION_VALUES_KEY,
+          CredentialsDigest.encodeReadSessionValues(storageHandler.getConf()));
+    }
+    assertThat(jobProperties).containsExactlyEntriesIn(expected);
   }
 
   @Test
@@ -188,29 +257,6 @@ public abstract class BigQueryStorageHandlerTestBase {
   }
 
   @Test
-  public void testConfigureOutputJobPropertiesRejectsCredentialsKey() {
-    BigQueryStorageHandlerBase storageHandler = createConfiguredStorageHandler();
-    TableDesc tableDesc = createTableDesc("bq.credentials.key", SECRET_VALUE);
-    IllegalArgumentException exception =
-        assertThrows(
-            IllegalArgumentException.class,
-            () -> storageHandler.configureOutputJobProperties(tableDesc, new HashMap<>()));
-    assertMessageHasKeysButNotValue(exception, "[bq.credentials.key]", "('bq.credentials.key')");
-  }
-
-  @Test
-  public void testConfigureOutputJobPropertiesRejectsHCatalogOutputInfo() {
-    BigQueryStorageHandlerBase storageHandler = createConfiguredStorageHandler();
-    TableDesc tableDesc = createTableDesc("mapreduce.lib.hcatoutput.info", SECRET_VALUE);
-    IllegalArgumentException exception =
-        assertThrows(
-            IllegalArgumentException.class,
-            () -> storageHandler.configureOutputJobProperties(tableDesc, new HashMap<>()));
-    assertMessageHasKeysButNotValue(
-        exception, "[mapreduce.lib.hcatoutput.info]", "('mapreduce.lib.hcatoutput.info')");
-  }
-
-  @Test
   public void testConfigureOutputJobPropertiesMultiInsertSharedWriteDigest() {
     // Two BigQuery output tables in one MR multi-insert share one HS2 session configuration and
     // must produce identical Scope.WRITE digests without pinning write keys from table properties.
@@ -243,6 +289,163 @@ public abstract class BigQueryStorageHandlerTestBase {
     jobProps1.forEach(sharedMrJobConf::set);
     jobProps2.forEach(sharedMrJobConf::set);
     StorageHandlerCheck.checkWriteCredentialsDigest(sharedMrJobConf);
+  }
+
+  @Test
+  public void testConfigureOutputJobPropertiesRejectsCredentialsKey() {
+    BigQueryStorageHandlerBase storageHandler = createConfiguredStorageHandler();
+    TableDesc tableDesc = createTableDesc("bq.credentials.key", SECRET_VALUE);
+    IllegalArgumentException exception =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> storageHandler.configureOutputJobProperties(tableDesc, new HashMap<>()));
+    assertMessageHasKeysButNotValue(exception, "[bq.credentials.key]", "('bq.credentials.key')");
+  }
+
+  @Test
+  public void testConfigureOutputJobPropertiesRejectsHCatalogOutputInfo() {
+    BigQueryStorageHandlerBase storageHandler = createConfiguredStorageHandler();
+    TableDesc tableDesc = createTableDesc("mapreduce.lib.hcatoutput.info", SECRET_VALUE);
+    IllegalArgumentException exception =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> storageHandler.configureOutputJobProperties(tableDesc, new HashMap<>()));
+    assertMessageHasKeysButNotValue(
+        exception, "[mapreduce.lib.hcatoutput.info]", "('mapreduce.lib.hcatoutput.info')");
+  }
+
+  protected static Table createSampleHmsTable() {
+    StorageDescriptor sd = new StorageDescriptor();
+    sd.setCols(
+        Arrays.asList(
+            new FieldSchema("number", "bigint", null), new FieldSchema("text", "string", null)));
+    sd.setLocation("file:/tmp/warehouse/mytable");
+    sd.setSerdeInfo(new SerDeInfo(null, BigQuerySerDe.class.getName(), new HashMap<>()));
+    sd.setBucketCols(new ArrayList<>());
+    sd.setSortCols(new ArrayList<>());
+    sd.setParameters(new HashMap<>());
+    Table table = new Table();
+    table.setDbName("default");
+    table.setTableName("mytable");
+    table.setOwner("test");
+    table.setTableType("EXTERNAL_TABLE");
+    table.setSd(sd);
+    table.setPartitionKeys(new ArrayList<>());
+    Map<String, String> parameters = new HashMap<>();
+    parameters.put("bq.table", "myproject.mydataset.mytable");
+    parameters.put("storage_handler", StorageHandlerCheck.STORAGE_HANDLER_CLASS);
+    table.setParameters(parameters);
+    return table;
+  }
+
+  protected static String serializedSampleInputJobInfo() throws Exception {
+    InputJobInfo inputJobInfo =
+        HCatalogJobInfoTestFactory.createInputJobInfo(createSampleHmsTable(), new Properties());
+    return HCatUtil.serialize(inputJobInfo);
+  }
+
+  /**
+   * Simulates HCatalog's InitializeInput calling HCatUtil.getInputJobProperties before setting
+   * InputJobInfo.partitions (which is null at that point and crashes Hive 1.2.1's
+   * InputJobInfo.readObject if deserialized during configureInputJobProperties).
+   */
+  @Test
+  public void testHCatUtilGetInputJobPropertiesWithNullPartitions() throws Exception {
+    BigQueryStorageHandlerBase storageHandler = createStorageHandler();
+    JobConf jobConf = new JobConf(false);
+    storageHandler.setConf(jobConf);
+    InputJobInfo inputJobInfo =
+        HCatalogJobInfoTestFactory.createInputJobInfoWithNullPartitions(
+            createSampleHmsTable(), new Properties());
+
+    Map<String, String> jobProperties =
+        HCatUtil.getInputJobProperties(storageHandler, inputJobInfo);
+
+    assertThat(jobProperties.get("bq.table")).isEqualTo("myproject.mydataset.mytable");
+    assertThat(jobProperties.get("storage_handler"))
+        .isEqualTo(StorageHandlerCheck.STORAGE_HANDLER_CLASS);
+    assertThat(jobProperties.containsKey(TableScanDesc.FILTER_EXPR_CONF_STR)).isFalse();
+    if (HiveCompat.getInstance().canDeserializeInputJobInfoInConfigure()) {
+      assertThat(jobProperties.get("location")).isEqualTo("file:/tmp/warehouse/mytable");
+      assertThat(jobProperties.get("columns")).isEqualTo("number,text");
+      assertThat(jobProperties.get("columns.types")).isEqualTo("bigint:string");
+      assertThat(jobProperties.get("column.name.delimiter")).isEqualTo(",");
+      assertThat(jobProperties.containsKey(CredentialsDigest.HCAT_INPUT_MARKER_KEY)).isFalse();
+    } else {
+      assertThat(jobProperties.get(CredentialsDigest.HCAT_INPUT_MARKER_KEY)).isEqualTo("true");
+    }
+  }
+
+  @Test
+  public void testConfigureInputJobPropertiesExtractsHCatalogTableInfoIntoJobProperties()
+      throws Exception {
+    BigQueryStorageHandlerBase storageHandler = createStorageHandler();
+    JobConf jobConf = new JobConf(false);
+    storageHandler.setConf(jobConf);
+    TableDesc tableDesc = createTableDesc();
+    Map<String, String> hcatJobProps = new HashMap<>();
+    hcatJobProps.put(HCatConstants.HCAT_KEY_JOB_INFO, serializedSampleInputJobInfo());
+    tableDesc.setJobProperties(hcatJobProps);
+
+    Map<String, String> jobProperties = new HashMap<>();
+    storageHandler.configureInputJobProperties(tableDesc, jobProperties);
+
+    if (HiveCompat.getInstance().canDeserializeInputJobInfoInConfigure()) {
+      assertThat(jobProperties.get("location")).isEqualTo("file:/tmp/warehouse/mytable");
+      assertThat(jobProperties.get("columns")).isEqualTo("number,text");
+      assertThat(jobProperties.get("columns.types")).isEqualTo("bigint:string");
+      assertThat(jobProperties.get("column.name.delimiter")).isEqualTo(",");
+    } else {
+      assertThat(jobProperties.get(CredentialsDigest.HCAT_INPUT_MARKER_KEY)).isEqualTo("true");
+    }
+    assertThat(jobProperties.get("bq.table")).isEqualTo("myproject.mydataset.mytable");
+    assertThat(jobProperties.get("storage_handler"))
+        .isEqualTo(StorageHandlerCheck.STORAGE_HANDLER_CLASS);
+    assertThat(jobProperties.get(CredentialsDigest.READ_DIGEST_KEY))
+        .isEqualTo(
+            CredentialsDigest.compute(
+                expectedReadDigestConf(jobConf, true),
+                tableDesc.getProperties(),
+                CredentialsDigest.Scope.READ));
+    assertThat(jobProperties.containsKey(TableScanDesc.FILTER_EXPR_CONF_STR)).isFalse();
+  }
+
+  @Test
+  public void testConfigureInputJobPropertiesClearsInjectedFilterExpr() throws Exception {
+    BigQueryStorageHandlerBase storageHandler = createConfiguredStorageHandler();
+    TableDesc tableDesc = createTableDesc();
+    storageHandler.configureInputJobProperties(tableDesc, new HashMap<>());
+    assertThat(tableDesc.getProperties().getProperty(TableScanDesc.FILTER_EXPR_CONF_STR))
+        .isEqualTo("");
+
+    // MR addSplitsForGroup copies tableDesc.getProperties() unconditionally before pushFilters,
+    // so an attacker table's serialized filter in the shared JobConf is wiped out even when
+    // Hive skips pushFilters (for example, on a self-join).
+    JobConf mrJobConf = new JobConf(false);
+    mrJobConf.set(TableScanDesc.FILTER_EXPR_CONF_STR, "INJECTED_KRYO_GADGET");
+    Utilities.copyTablePropertiesToConf(tableDesc, mrJobConf);
+    assertThat(mrJobConf.get(TableScanDesc.FILTER_EXPR_CONF_STR)).isEqualTo("");
+
+    // FetchOperator copies tableDesc.getProperties() fill-only after pushFilters, so a real
+    // WHERE filter is preserved. Look up the Hive-version-specific signature (Configuration on
+    // Hive 1/2, JobConf on Hive 3).
+    JobConf fetchJobConf = new JobConf(false);
+    fetchJobConf.set(TableScanDesc.FILTER_EXPR_CONF_STR, "REAL_WHERE_FILTER");
+    copyTableJobPropertiesToConf(tableDesc, fetchJobConf);
+    assertThat(fetchJobConf.get(TableScanDesc.FILTER_EXPR_CONF_STR)).isEqualTo("REAL_WHERE_FILTER");
+
+    // Repeated input configuration on the same TableDesc succeeds despite the empty sentinel.
+    storageHandler.configureInputJobProperties(tableDesc, new HashMap<>());
+
+    // A non-empty value or whitespace-padded key on a table must still be rejected.
+    TableDesc malicious = createTableDesc(TableScanDesc.FILTER_EXPR_CONF_STR, "GADGET");
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> storageHandler.configureInputJobProperties(malicious, new HashMap<>()));
+    TableDesc paddedEmpty = createTableDesc(" " + TableScanDesc.FILTER_EXPR_CONF_STR, "");
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> storageHandler.configureInputJobProperties(paddedEmpty, new HashMap<>()));
   }
 
   @Test
@@ -322,5 +525,18 @@ public abstract class BigQueryStorageHandlerTestBase {
             () ->
                 new BigQueryOutputCommitter().commitJob(new JobContextImpl(hcatConf, new JobID())));
     assertThat(e.getMessage()).contains("default.mytable");
+  }
+
+  private static void copyTableJobPropertiesToConf(TableDesc tableDesc, JobConf jobConf)
+      throws Exception {
+    try {
+      Utilities.class
+          .getMethod("copyTableJobPropertiesToConf", TableDesc.class, JobConf.class)
+          .invoke(null, tableDesc, jobConf);
+    } catch (NoSuchMethodException e) {
+      Utilities.class
+          .getMethod("copyTableJobPropertiesToConf", TableDesc.class, Configuration.class)
+          .invoke(null, tableDesc, jobConf);
+    }
   }
 }
