@@ -44,9 +44,7 @@ public class DirectOutputCommitter {
    * created in the job's work directory. The reference files essentially contain the stream names.
    */
   public static void commitJob(Configuration conf, JobDetails jobDetails) throws IOException {
-    Path tempOutputPath =
-        JobUtils.getQueryTempOutputPath(
-            conf, jobDetails.getTableProperties(), jobDetails.getHmsDbTableName());
+    Path tempOutputPath = JobUtils.getQueryTempOutputPath(conf, jobDetails);
     List<String> streamFiles =
         FileSystemUtils.getFiles(
             conf,

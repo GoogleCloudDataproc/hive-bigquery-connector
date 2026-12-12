@@ -16,6 +16,7 @@
 package com.google.cloud.hive.bigquery.connector.utils.hive;
 
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConfig;
+import com.google.cloud.hive.bigquery.connector.utils.JobUtils;
 import com.google.cloud.hive.bigquery.connector.utils.hcatalog.HCatalogUtils;
 import java.util.Map;
 import java.util.Objects;
@@ -63,28 +64,42 @@ public class HiveUtils {
 
   /** Returns the query's unique id. */
   public static String getQueryId(Configuration conf) {
-    if (!conf.get(HiveBigQueryConfig.QUERY_ID, "").isEmpty()) {
-      return conf.get(HiveBigQueryConfig.QUERY_ID);
-    }
+    String queryId;
     if (!conf.get(ConfVars.HIVEQUERYID.varname, "").isEmpty()) {
       // In this case, the user is running a plain Hive query directly from Hive itself.
-      return "hive-query-id-" + conf.get(ConfVars.HIVEQUERYID.varname);
+      // Prefer hive.query.id over bq.connector.query.id so another table in the same Hive query
+      // cannot redirect the work directory by setting bq.connector.query.id in TBLPROPERTIES.
+      String raw = conf.get(ConfVars.HIVEQUERYID.varname);
+      JobUtils.validatePathSegment(raw, ConfVars.HIVEQUERYID.varname);
+      queryId = "hive-query-id-" + raw;
+    } else if (!conf.get(HiveBigQueryConfig.QUERY_ID, "").isEmpty()) {
+      queryId = conf.get(HiveBigQueryConfig.QUERY_ID);
+      JobUtils.validatePathSegment(queryId, HiveBigQueryConfig.QUERY_ID);
     } else if (!conf.get("pig.script.id", "").isEmpty()
         && !conf.get("pig.job.submitted.timestamp", "").isEmpty()) {
       // The user is running a Hive query from Pig. Use the job's timestamp as a pig script might
       // run multiple jobs.
-      return String.format(
-          "pig-%s-%s", conf.get("pig.script.id"), conf.get("pig.job.submitted.timestamp"));
+      String scriptId = conf.get("pig.script.id");
+      String timestamp = conf.get("pig.job.submitted.timestamp");
+      JobUtils.validatePathSegment(scriptId, "pig.script.id");
+      JobUtils.validatePathSegment(timestamp, "pig.job.submitted.timestamp");
+      queryId = String.format("pig-%s-%s", scriptId, timestamp);
     } else if (!conf.get(HCatalogUtils.HCAT_OUTPUT_ID_HASH, "").isEmpty()) {
       // Possibly from Pig in Tez mode in some environments (e.g. Dataproc)
-      return String.format("hcat-output-%s", conf.get(HCatalogUtils.HCAT_OUTPUT_ID_HASH));
+      String hash = conf.get(HCatalogUtils.HCAT_OUTPUT_ID_HASH);
+      JobUtils.validatePathSegment(hash, HCatalogUtils.HCAT_OUTPUT_ID_HASH);
+      queryId = String.format("hcat-output-%s", hash);
     } else if (!conf.get("mapreduce.workflow.id", "").isEmpty()) {
       // Map reduce job, possibly from Pig in MR mode in some environments (e.g. Dataproc)
-      return String.format("mapreduce-%s", conf.get("mapreduce.workflow.id"));
+      String workflowId = conf.get("mapreduce.workflow.id");
+      JobUtils.validatePathSegment(workflowId, "mapreduce.workflow.id");
+      queryId = String.format("mapreduce-%s", workflowId);
+    } else {
+      // Fall back: generate our own ID
+      queryId = String.format("custom-query-id-%s", UUID.randomUUID());
+      conf.set(HiveBigQueryConfig.QUERY_ID, queryId);
     }
-    // Fall back: generate our own ID
-    String queryId = String.format("custom-query-id-%s", UUID.randomUUID());
-    conf.set(HiveBigQueryConfig.QUERY_ID, queryId);
+    JobUtils.validatePathSegment(queryId, "query ID");
     return queryId;
   }
 

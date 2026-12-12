@@ -24,8 +24,10 @@ import com.google.cloud.bigquery.connector.common.BigQueryConnectorException.Inv
 import com.google.cloud.bigquery.connector.common.BigQueryCredentialsSupplier;
 import com.google.cloud.bigquery.connector.common.BigQueryUtil;
 import com.google.cloud.bigquery.connector.common.ComparisonResult;
+import com.google.cloud.hive.bigquery.connector.config.CredentialsDigest;
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConfig;
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConnectorModule;
+import com.google.cloud.hive.bigquery.connector.config.TablePropertiesValidator;
 import com.google.cloud.hive.bigquery.connector.input.BigQueryInputFormat;
 import com.google.cloud.hive.bigquery.connector.output.BigQueryOutputCommitter;
 import com.google.cloud.hive.bigquery.connector.output.BigQueryOutputFormat;
@@ -43,9 +45,11 @@ import java.util.Collections;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
+import java.util.SortedSet;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.hive.conf.HiveConf;
 import org.apache.hadoop.hive.conf.HiveConf.ConfVars;
+import org.apache.hadoop.hive.metastore.api.hive_metastoreConstants;
 import org.apache.hadoop.hive.ql.hooks.ExecuteWithHookContext;
 import org.apache.hadoop.hive.ql.metadata.HiveException;
 import org.apache.hadoop.hive.ql.metadata.HiveStorageHandler;
@@ -136,19 +140,24 @@ public abstract class BigQueryStorageHandlerBase
   /** Note: This function does not get called when using HCatalog. */
   @Override
   public void configureJobConf(TableDesc tableDesc, JobConf jobConf) {
-    String engine = HiveConf.getVar(conf, HiveConf.ConfVars.HIVE_EXECUTION_ENGINE).toLowerCase();
-    if ((engine.equals("tez") && HiveUtils.enableCommitterInTez(conf))) {
+    // Hive calls configureJobConf for both input and output tables in a job. Only
+    // configureOutputJobProperties records DIGEST_KEY on tableDesc's job properties, so checking
+    // for it ensures input tables never attach BigQueryOutputCommitter or register themselves in
+    // bq.output.tables (even after an earlier write in the same session).
+    boolean isBigQueryOutputTable =
+        tableDesc != null
+            && tableDesc.getJobProperties() != null
+            && tableDesc.getJobProperties().containsKey(CredentialsDigest.DIGEST_KEY);
+    if (!isBigQueryOutputTable) {
+      return;
+    }
+    String engine = HiveConf.getVar(conf, HiveConf.ConfVars.HIVE_EXECUTION_ENGINE);
+    if ("tez".equalsIgnoreCase(engine) && HiveUtils.enableCommitterInTez(conf)) {
       // This version of Hive enables tez committer HIVE-24629
       conf.set(HiveBigQueryConfig.HADOOP_COMMITTER_CLASS_KEY, NoOpCommitter.class.getName());
-    } else if (engine.equals("mr")) {
-      if (conf.get(HiveBigQueryConfig.THIS_IS_AN_OUTPUT_JOB, "false").equals("true")) {
-        // Only set the OutputCommitter class if we're dealing with an actual output job,
-        // i.e. where data gets written to BigQuery. Otherwise, the "mr" engine will call
-        // the OutputCommitter.commitJob() method even for some queries
-        // (e.g. "select count(*)") that aren't actually supposed to output data.
-        jobConf.set(
-            HiveBigQueryConfig.HADOOP_COMMITTER_CLASS_KEY, BigQueryOutputCommitter.class.getName());
-      }
+    } else if ("mr".equalsIgnoreCase(engine)) {
+      jobConf.set(
+          HiveBigQueryConfig.HADOOP_COMMITTER_CLASS_KEY, BigQueryOutputCommitter.class.getName());
     }
     // Keep track of the table so we can properly clean things up later in the output committer
     registerOutputTable(tableDesc);
@@ -204,9 +213,44 @@ public abstract class BigQueryStorageHandlerBase
     }
   }
 
+  /**
+   * Returns the error for a table that has denied properties. Hive versions that don't allow ALTER
+   * TABLE on non-native tables (Hive 1.x and 2.x) override this so it doesn't suggest ALTER TABLE.
+   */
+  protected String getDeniedTablePropertiesMessage(String tableName, SortedSet<String> deniedKeys) {
+    return TablePropertiesValidator.readWriteErrorMessage(tableName, deniedKeys);
+  }
+
+  /**
+   * Fails the query if the table has properties that must only come from the cluster configuration.
+   *
+   * <p>Hive calls the configure*JobProperties methods at compile time on HiveServer2, before it
+   * copies the table properties into the job configuration. On executors, a table property can't be
+   * told apart from a cluster setting.
+   */
+  protected void validateTableProperties(TableDesc tableDesc) {
+    SortedSet<String> deniedKeys =
+        TablePropertiesValidator.findDeniedKeys(tableDesc.getProperties());
+    if (!deniedKeys.isEmpty()) {
+      throw new IllegalArgumentException(
+          getDeniedTablePropertiesMessage(tableDesc.getTableName(), deniedKeys));
+    }
+  }
+
   @Override
   public void configureOutputJobProperties(TableDesc tableDesc, Map<String, String> jobProperties) {
+    validateTableProperties(tableDesc);
     Properties tableProperties = tableDesc.getProperties();
+    if (jobProperties != null) {
+      jobProperties.put(
+          hive_metastoreConstants.META_TABLE_STORAGE, StorageHandlerCheck.STORAGE_HANDLER_CLASS);
+      // conf is the session's configuration, before Hive adds any table's properties to it. Hive
+      // applies job properties after table properties, so another table in the query can't
+      // override this. See CredentialsDigest.
+      jobProperties.put(
+          CredentialsDigest.DIGEST_KEY,
+          CredentialsDigest.compute(conf, CredentialsDigest.Scope.WRITE));
+    }
 
     // Special treatment for HCatalog
     if (conf.get(HCatalogUtils.HCAT_OUTPUT_ID_HASH) != null
@@ -217,12 +261,6 @@ public abstract class BigQueryStorageHandlerBase
       // This appears to be the case when HCatalog configures the OutputCommitter.
       conf.set("name", (String) tableDesc.getProperties().get("name"));
       return;
-    }
-
-    String engine = HiveConf.getVar(conf, HiveConf.ConfVars.HIVE_EXECUTION_ENGINE).toLowerCase();
-    if (engine.equals("mr")) {
-      // A workaround for mr mode, as MapRedTask.execute resets mapred.output.committer.class
-      conf.set(HiveBigQueryConfig.THIS_IS_AN_OUTPUT_JOB, "true");
     }
 
     // Figure out the Hive table's corresponding BigQuery schema
@@ -300,6 +338,7 @@ public abstract class BigQueryStorageHandlerBase
 
   @Override
   public void configureInputJobProperties(TableDesc tableDesc, Map<String, String> jobProperties) {
+    validateTableProperties(tableDesc);
     // Special case for HCatalog
     if (tableDesc.getJobProperties() != null
         && tableDesc.getJobProperties().containsKey(HCatConstants.HCAT_KEY_JOB_INFO)) {
