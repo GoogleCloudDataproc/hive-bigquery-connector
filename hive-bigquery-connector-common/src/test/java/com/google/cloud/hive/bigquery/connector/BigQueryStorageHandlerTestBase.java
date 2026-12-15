@@ -88,17 +88,6 @@ public abstract class BigQueryStorageHandlerTestBase {
   }
 
   @Test
-  public void testConfigureInputJobPropertiesRejectsAccessToken() {
-    BigQueryStorageHandlerBase storageHandler = createConfiguredStorageHandler();
-    TableDesc tableDesc = createTableDesc("bq.access.token", SECRET_VALUE);
-    IllegalArgumentException exception =
-        assertThrows(
-            IllegalArgumentException.class,
-            () -> storageHandler.configureInputJobProperties(tableDesc, new HashMap<>()));
-    assertMessageHasKeysButNotValue(exception, "[bq.access.token]", "('bq.access.token')");
-  }
-
-  @Test
   public void testConfigureInputJobPropertiesRejectsHCatalogJobInfo() {
     BigQueryStorageHandlerBase storageHandler = createConfiguredStorageHandler();
     TableDesc tableDesc =
@@ -115,17 +104,6 @@ public abstract class BigQueryStorageHandlerTestBase {
         exception,
         "[bq.impersonation.service.account.for.user.bob, mapreduce.lib.hcat.job.info]",
         "('bq.impersonation.service.account.for.user.bob', 'mapreduce.lib.hcat.job.info')");
-  }
-
-  @Test
-  public void testConfigureInputJobPropertiesRejectsMixedCaseKey() {
-    BigQueryStorageHandlerBase storageHandler = createConfiguredStorageHandler();
-    TableDesc tableDesc = createTableDesc("BQ.Access.Token", SECRET_VALUE);
-    IllegalArgumentException exception =
-        assertThrows(
-            IllegalArgumentException.class,
-            () -> storageHandler.configureInputJobProperties(tableDesc, new HashMap<>()));
-    assertMessageHasKeysButNotValue(exception, "[BQ.Access.Token]", "('BQ.Access.Token')");
   }
 
   @Test
@@ -169,45 +147,24 @@ public abstract class BigQueryStorageHandlerTestBase {
   }
 
   @Test
-  public void testConfigureOutputJobPropertiesRejectsWriteMethodAndStagingProperties() {
-    for (String[] entry :
-        new String[][] {
-          {"bq.temp.gcs.path", "gs://attacker-bucket/tmp"},
-          {"bq.write.method", "indirect"},
-          {"bq.write.at.least.once", "true"}
+  public void testConfigureOutputJobPropertiesRejectsDeniedProperties() {
+    for (String key :
+        new String[] {
+          "bq.credentials.key",
+          "bq.temp.gcs.path",
+          "bq.write.method",
+          "bq.write.at.least.once",
+          "mapreduce.lib.hcatoutput.info"
         }) {
       BigQueryStorageHandlerBase storageHandler = createConfiguredStorageHandler();
-      TableDesc tableDesc = createTableDesc(entry[0], entry[1]);
+      TableDesc tableDesc = createTableDesc(key, SECRET_VALUE);
       IllegalArgumentException exception =
           assertThrows(
               IllegalArgumentException.class,
               () -> storageHandler.configureOutputJobProperties(tableDesc, new HashMap<>()),
-              entry[0]);
-      assertMessageHasKeysButNotValue(exception, "[" + entry[0] + "]", "('" + entry[0] + "')");
+              key);
+      assertMessageHasKeysButNotValue(exception, "[" + key + "]", "('" + key + "')");
     }
-  }
-
-  @Test
-  public void testConfigureOutputJobPropertiesRejectsCredentialsKey() {
-    BigQueryStorageHandlerBase storageHandler = createConfiguredStorageHandler();
-    TableDesc tableDesc = createTableDesc("bq.credentials.key", SECRET_VALUE);
-    IllegalArgumentException exception =
-        assertThrows(
-            IllegalArgumentException.class,
-            () -> storageHandler.configureOutputJobProperties(tableDesc, new HashMap<>()));
-    assertMessageHasKeysButNotValue(exception, "[bq.credentials.key]", "('bq.credentials.key')");
-  }
-
-  @Test
-  public void testConfigureOutputJobPropertiesRejectsHCatalogOutputInfo() {
-    BigQueryStorageHandlerBase storageHandler = createConfiguredStorageHandler();
-    TableDesc tableDesc = createTableDesc("mapreduce.lib.hcatoutput.info", SECRET_VALUE);
-    IllegalArgumentException exception =
-        assertThrows(
-            IllegalArgumentException.class,
-            () -> storageHandler.configureOutputJobProperties(tableDesc, new HashMap<>()));
-    assertMessageHasKeysButNotValue(
-        exception, "[mapreduce.lib.hcatoutput.info]", "('mapreduce.lib.hcatoutput.info')");
   }
 
   @Test

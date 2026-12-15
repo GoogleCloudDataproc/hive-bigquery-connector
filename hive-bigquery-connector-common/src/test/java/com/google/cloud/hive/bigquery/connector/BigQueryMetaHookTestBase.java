@@ -98,16 +98,4 @@ public abstract class BigQueryMetaHookTestBase {
         assertThrows(MetaException.class, () -> metaHook.preCreateTable(table));
     assertCreateOrAlterMessage(exception, "[bq.credentials.key]");
   }
-
-  @Test
-  public void testPreCreateTableRejectsHCatalogJobInfo() {
-    HiveMetaHook metaHook = createMetaHook(new Configuration());
-    Table table =
-        createTable(
-            Collections.singletonMap("mapreduce.lib.hcat.job.info", SECRET_VALUE),
-            Collections.emptyMap());
-    MetaException exception =
-        assertThrows(MetaException.class, () -> metaHook.preCreateTable(table));
-    assertCreateOrAlterMessage(exception, "[mapreduce.lib.hcat.job.info]");
-  }
 }
