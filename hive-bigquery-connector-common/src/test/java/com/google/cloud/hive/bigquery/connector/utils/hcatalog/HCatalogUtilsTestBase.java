@@ -17,10 +17,13 @@ package com.google.cloud.hive.bigquery.connector.utils.hcatalog;
 
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.Truth.assertWithMessage;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.google.cloud.hive.bigquery.connector.BigQuerySerDe;
 import com.google.cloud.hive.bigquery.connector.BigQueryStorageHandlerBase;
+import com.google.common.collect.ImmutableSet;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InvalidClassException;
@@ -146,15 +149,16 @@ public abstract class HCatalogUtilsTestBase {
     }
   }
 
-  /** Checks that every class in the serialized object is in the allowlist. */
-  private static void assertAllClassesAllowed(String serialized) throws Exception {
+  /** Checks that every class in the serialized object is in the target allowlist. */
+  private static void assertAllClassesAllowed(
+      String serialized, ImmutableSet<String> allowedClasses) throws Exception {
     Set<String> resolvedClasses = recordResolvedClasses(serialized);
     // Printed so that the allowlist can be derived for each Hive version
     System.out.printf(
         "HCatalog job info classes (Hive %s): %s%n", HiveVersionInfo.getVersion(), resolvedClasses);
     Set<String> notAllowed = new TreeSet<>();
     for (String className : resolvedClasses) {
-      if (!HCatalogObjectInputStream.isAllowed(className)) {
+      if (!HCatalogObjectInputStream.isAllowed(className, allowedClasses)) {
         notAllowed.add(className);
       }
     }
@@ -168,7 +172,7 @@ public abstract class HCatalogUtilsTestBase {
     InputJobInfo original =
         HCatalogJobInfoTestFactory.createInputJobInfo(createTable(), properties);
     String serialized = HCatUtil.serialize(original);
-    assertAllClassesAllowed(serialized);
+    assertAllClassesAllowed(serialized, HCatalogObjectInputStream.INPUT_JOB_INFO_ALLOWED_CLASSES);
 
     InputJobInfo inputJobInfo = HCatalogUtils.deserializeHCatalogInputJobInfo(serialized);
     assertThat(inputJobInfo.getDatabaseName()).isEqualTo("default");
@@ -234,7 +238,7 @@ public abstract class HCatalogUtilsTestBase {
     OutputJobInfo original =
         HCatalogJobInfoTestFactory.createOutputJobInfo(createTable(), new HashMap<>());
     String serialized = HCatUtil.serialize(original);
-    assertAllClassesAllowed(serialized);
+    assertAllClassesAllowed(serialized, HCatalogObjectInputStream.OUTPUT_JOB_INFO_ALLOWED_CLASSES);
 
     OutputJobInfo outputJobInfo =
         HCatalogUtils.getHCatalogOutputJobInfo(
@@ -299,10 +303,11 @@ public abstract class HCatalogUtilsTestBase {
   }
 
   @Test
-  public void testDeserializeHCatalogPropertiesRoundTripAndRejectsGadget() throws IOException {
+  public void testDeserializeHCatalogPropertiesRoundTripAndRejectsGadget() throws Exception {
     Properties props = new Properties();
     props.setProperty("fs.gs.block.size", "134217728");
     String serialized = HCatUtil.serialize(props);
+    assertAllClassesAllowed(serialized, HCatalogObjectInputStream.PROPERTIES_ALLOWED_CLASSES);
     Properties deserialized =
         HCatalogUtils.deserializeHCatalogProperties(
             serialized, "mapreduce.lib.hcatoutput.hive.conf");
@@ -319,6 +324,139 @@ public abstract class HCatalogUtilsTestBase {
                     evilSerialized, "mapreduce.lib.hcatoutput.hive.conf"));
     assertThat(exception).hasMessageThat().contains(Gadget.class.getName());
     assertThat(Gadget.deserialized).isFalse();
+  }
+
+  @Test
+  public void testOutputJobInfoRejectsTopLevelInputJobInfoWithGadget() throws IOException {
+    InputJobInfo evil =
+        HCatalogJobInfoTestFactory.createInputJobInfoWithPartitionElement(new Gadget());
+    String serialized = HCatUtil.serialize(evil);
+    RuntimeException exception =
+        assertThrows(
+            RuntimeException.class,
+            () ->
+                HCatalogUtils.getHCatalogOutputJobInfo(
+                    confWith(HCatConstants.HCAT_KEY_OUTPUT_INFO, serialized)));
+    assertFalse(Gadget.deserialized, () -> "Gadget deserialized! exception=" + exception);
+    assertInstanceOf(InvalidClassException.class, exception.getCause());
+    assertThat(exception).hasMessageThat().contains(InputJobInfo.class.getName());
+  }
+
+  @Test
+  public void testOutputJobInfoRejectsNestedInputJobInfoWithGadget() throws Exception {
+    OutputJobInfo outputJobInfo =
+        HCatalogJobInfoTestFactory.createOutputJobInfo(createTable(), new HashMap<>());
+    outputJobInfo
+        .getProperties()
+        .put(
+            "smuggled",
+            HCatalogJobInfoTestFactory.createInputJobInfoWithPartitionElement(new Gadget()));
+    String serialized = HCatUtil.serialize(outputJobInfo);
+    RuntimeException exception =
+        assertThrows(
+            RuntimeException.class,
+            () ->
+                HCatalogUtils.getHCatalogOutputJobInfo(
+                    confWith(HCatConstants.HCAT_KEY_OUTPUT_INFO, serialized)));
+    assertFalse(Gadget.deserialized, () -> "Gadget deserialized! exception=" + exception);
+    assertInstanceOf(InvalidClassException.class, exception.getCause());
+    assertThat(exception).hasMessageThat().contains(InputJobInfo.class.getName());
+  }
+
+  @Test
+  public void testDeserializeHCatalogPropertiesRejectsTopLevelInputJobInfoWithGadget()
+      throws IOException {
+    InputJobInfo evil =
+        HCatalogJobInfoTestFactory.createInputJobInfoWithPartitionElement(new Gadget());
+    String serialized = HCatUtil.serialize(evil);
+    RuntimeException exception =
+        assertThrows(
+            RuntimeException.class,
+            () ->
+                HCatalogUtils.deserializeHCatalogProperties(
+                    serialized, "mapreduce.lib.hcatoutput.hive.conf"));
+    assertFalse(Gadget.deserialized, () -> "Gadget deserialized! exception=" + exception);
+    assertInstanceOf(InvalidClassException.class, exception.getCause());
+    assertThat(exception).hasMessageThat().contains(InputJobInfo.class.getName());
+  }
+
+  @Test
+  public void testDeserializeHCatalogPropertiesRejectsNestedInputJobInfoWithGadget()
+      throws IOException {
+    Properties props = new Properties();
+    props.put(
+        "smuggled",
+        HCatalogJobInfoTestFactory.createInputJobInfoWithPartitionElement(new Gadget()));
+    String serialized = HCatUtil.serialize(props);
+    RuntimeException exception =
+        assertThrows(
+            RuntimeException.class,
+            () ->
+                HCatalogUtils.deserializeHCatalogProperties(
+                    serialized, "mapreduce.lib.hcatoutput.hive.conf"));
+    assertFalse(Gadget.deserialized, () -> "Gadget deserialized! exception=" + exception);
+    assertInstanceOf(InvalidClassException.class, exception.getCause());
+    assertThat(exception).hasMessageThat().contains(InputJobInfo.class.getName());
+  }
+
+  @Test
+  public void testInputJobInfoRejectsOutputJobInfo() throws Exception {
+    OutputJobInfo outputJobInfo =
+        HCatalogJobInfoTestFactory.createOutputJobInfo(createTable(), new HashMap<>());
+    String serialized = HCatUtil.serialize(outputJobInfo);
+    RuntimeException exception =
+        assertThrows(
+            RuntimeException.class,
+            () -> HCatalogUtils.deserializeHCatalogInputJobInfo(serialized));
+    assertInstanceOf(InvalidClassException.class, exception.getCause());
+    assertThat(exception).hasMessageThat().contains(OutputJobInfo.class.getName());
+
+    Properties props = new Properties();
+    props.put("smuggled", outputJobInfo);
+    InputJobInfo nested = HCatalogJobInfoTestFactory.createInputJobInfo(createTable(), props);
+    String nestedSerialized = HCatUtil.serialize(nested);
+    RuntimeException nestedException =
+        assertThrows(
+            RuntimeException.class,
+            () -> HCatalogUtils.deserializeHCatalogInputJobInfo(nestedSerialized));
+    assertInstanceOf(InvalidClassException.class, nestedException.getCause());
+    assertThat(nestedException).hasMessageThat().contains(OutputJobInfo.class.getName());
+  }
+
+  @Test
+  public void testDeserializeHCatalogPropertiesRejectsDisallowedClasses() throws Exception {
+    OutputJobInfo outputJobInfo =
+        HCatalogJobInfoTestFactory.createOutputJobInfo(createTable(), new HashMap<>());
+    List<Serializable> disallowedPayloads =
+        Arrays.asList(
+            outputJobInfo,
+            outputJobInfo.getOutputSchema(),
+            createTable(),
+            new HashMap<>(),
+            new ArrayList<>());
+    for (Serializable payload : disallowedPayloads) {
+      String topLevelSerialized = HCatUtil.serialize(payload);
+      RuntimeException topLevelException =
+          assertThrows(
+              RuntimeException.class,
+              () ->
+                  HCatalogUtils.deserializeHCatalogProperties(
+                      topLevelSerialized, "mapreduce.lib.hcatoutput.hive.conf"));
+      assertInstanceOf(InvalidClassException.class, topLevelException.getCause());
+      assertThat(topLevelException).hasMessageThat().contains(payload.getClass().getName());
+
+      Properties wrapper = new Properties();
+      wrapper.put("nested", payload);
+      String nestedSerialized = HCatUtil.serialize(wrapper);
+      RuntimeException nestedException =
+          assertThrows(
+              RuntimeException.class,
+              () ->
+                  HCatalogUtils.deserializeHCatalogProperties(
+                      nestedSerialized, "mapreduce.lib.hcatoutput.hive.conf"));
+      assertInstanceOf(InvalidClassException.class, nestedException.getCause());
+      assertThat(nestedException).hasMessageThat().contains(payload.getClass().getName());
+    }
   }
 
   @Test
@@ -356,12 +494,39 @@ public abstract class HCatalogUtilsTestBase {
 
   @Test
   public void testIsAllowedRejectsArrays() {
-    assertThat(HCatalogObjectInputStream.isAllowed("java.lang.Integer")).isTrue();
-    assertThat(HCatalogObjectInputStream.isAllowed("[B")).isFalse();
-    assertThat(HCatalogObjectInputStream.isAllowed("[[I")).isFalse();
-    assertThat(HCatalogObjectInputStream.isAllowed("[Ljava.lang.Integer;")).isFalse();
-    assertThat(HCatalogObjectInputStream.isAllowed("[L" + Gadget.class.getName() + ";")).isFalse();
-    assertThat(HCatalogObjectInputStream.isAllowed(Gadget.class.getName())).isFalse();
+    for (ImmutableSet<String> allowlist :
+        Arrays.asList(
+            HCatalogObjectInputStream.INPUT_JOB_INFO_ALLOWED_CLASSES,
+            HCatalogObjectInputStream.OUTPUT_JOB_INFO_ALLOWED_CLASSES,
+            HCatalogObjectInputStream.PROPERTIES_ALLOWED_CLASSES)) {
+      assertThat(HCatalogObjectInputStream.isAllowed("java.util.Properties", allowlist)).isTrue();
+      assertThat(HCatalogObjectInputStream.isAllowed("[B", allowlist)).isFalse();
+      assertThat(HCatalogObjectInputStream.isAllowed("[[I", allowlist)).isFalse();
+      assertThat(HCatalogObjectInputStream.isAllowed("[Ljava.lang.Integer;", allowlist)).isFalse();
+      assertThat(
+              HCatalogObjectInputStream.isAllowed("[L" + Gadget.class.getName() + ";", allowlist))
+          .isFalse();
+      assertThat(HCatalogObjectInputStream.isAllowed(Gadget.class.getName(), allowlist)).isFalse();
+    }
+    assertThat(
+            HCatalogObjectInputStream.isAllowed(
+                InputJobInfo.class.getName(),
+                HCatalogObjectInputStream.OUTPUT_JOB_INFO_ALLOWED_CLASSES))
+        .isFalse();
+    assertThat(
+            HCatalogObjectInputStream.isAllowed(
+                InputJobInfo.class.getName(), HCatalogObjectInputStream.PROPERTIES_ALLOWED_CLASSES))
+        .isFalse();
+    assertThat(
+            HCatalogObjectInputStream.isAllowed(
+                OutputJobInfo.class.getName(),
+                HCatalogObjectInputStream.INPUT_JOB_INFO_ALLOWED_CLASSES))
+        .isFalse();
+    assertThat(
+            HCatalogObjectInputStream.isAllowed(
+                OutputJobInfo.class.getName(),
+                HCatalogObjectInputStream.PROPERTIES_ALLOWED_CLASSES))
+        .isFalse();
   }
 
   @Test

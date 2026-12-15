@@ -74,6 +74,7 @@ public class JobUtilsTest {
     Configuration conf = new Configuration();
     conf.set("hadoop.tmp.dir", "/hadoop-tmp/");
     JobDetails jobDetails = new JobDetails();
+    jobDetails.setWriteMethod(HiveBigQueryConfig.WRITE_METHOD_DIRECT);
     jobDetails.setTableProperties(new Properties());
     jobDetails.getTableProperties().put("name", "default.mytable");
     TableId tableId = TableId.of("myproject", "mydataset", "mytable");
@@ -232,6 +233,37 @@ public class JobUtilsTest {
     invalid.setWriteMethod("unknown");
     IllegalArgumentException invalidEx =
         assertThrows(IllegalArgumentException.class, invalid::getValidatedWriteMethod);
+    assertEquals("Invalid or missing write method in job details: unknown", invalidEx.getMessage());
+  }
+
+  @Test
+  public void testGetQueryTempOutputPathFailsClosedWhenWriteMethodMissingOrInvalid() {
+    Configuration conf = new Configuration(false);
+    conf.set("hadoop.tmp.dir", "/hadoop-tmp/");
+    conf.set("hive.query.id", "q1");
+    conf.set(HiveBigQueryConfig.WRITE_METHOD_KEY, HiveBigQueryConfig.WRITE_METHOD_INDIRECT);
+    conf.set(HiveBigQueryConfig.TEMP_GCS_PATH_KEY, "gs://attacker-bucket/tmp");
+
+    Properties tableProperties = new Properties();
+    tableProperties.setProperty("name", "default.mytable");
+    tableProperties.setProperty(
+        HiveBigQueryConfig.WRITE_METHOD_KEY, HiveBigQueryConfig.WRITE_METHOD_DIRECT);
+
+    JobDetails missingWriteMethod = new JobDetails();
+    missingWriteMethod.setTableProperties(tableProperties);
+    IllegalArgumentException missingEx =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> JobUtils.getQueryTempOutputPath(conf, missingWriteMethod));
+    assertEquals("Invalid or missing write method in job details: null", missingEx.getMessage());
+
+    JobDetails invalidWriteMethod = new JobDetails();
+    invalidWriteMethod.setTableProperties(tableProperties);
+    invalidWriteMethod.setWriteMethod("unknown");
+    IllegalArgumentException invalidEx =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> JobUtils.getQueryTempOutputPath(conf, invalidWriteMethod));
     assertEquals("Invalid or missing write method in job details: unknown", invalidEx.getMessage());
   }
 }

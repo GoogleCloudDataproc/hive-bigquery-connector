@@ -16,16 +16,13 @@
 package com.google.cloud.hive.bigquery.connector.input;
 
 import static com.google.common.truth.Truth.assertThat;
-import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
-import java.util.Set;
 import org.apache.hadoop.hive.ql.plan.TableScanDesc;
 import org.apache.hadoop.mapred.JobConf;
 import org.junit.jupiter.api.Test;
@@ -33,26 +30,13 @@ import org.junit.jupiter.api.io.TempDir;
 
 public class BigQueryInputSplitTest {
 
-  @Test
-  public void testGetSelectedFieldsSelectsAllColumnsOnMrJob() {
-    JobConf jobConf = new JobConf(false);
-    jobConf.set("hive.execution.engine", "mr");
-    jobConf.set("hive.exec.plan", "file:///nonexistent/plan");
-    jobConf.set("has.map.work", "true");
-    // Even if hive.io.file.readcolumn.names holds another table's columns (HIVE-27115), MR
-    // selects all columns without deserializing hive.exec.plan.
-    jobConf.set("hive.io.file.readcolumn.names", "other_col");
-    List<String> columns = Arrays.asList("number", "text", "_partitiondate");
-    assertThat(BigQueryInputSplit.getSelectedFields(jobConf, columns))
-        .containsExactly("number", "text", "_PARTITIONDATE");
-  }
-
   /**
-   * On MapReduce, BigQueryInputSplit must not call Utilities.getMapWork(jobConf), which
-   * Kryo-deserializes hive.exec.plan from the shared JobConf (where another table could inject it).
+   * On MapReduce, BigQueryInputSplit must select all columns without calling
+   * Utilities.getMapWork(jobConf), which would Kryo-deserialize hive.exec.plan from the shared
+   * JobConf (where another table could inject it).
    */
   @Test
-  public void testCreateSplitsOnMrDoesNotDeserializeExecPlan(@TempDir Path tempDir)
+  public void testGetSelectedFieldsSelectsAllColumnsOnMrJob(@TempDir Path tempDir)
       throws Exception {
     Path bogusPlan = tempDir.resolve("map.xml");
     Files.write(bogusPlan, "not-a-valid-kryo-plan".getBytes(StandardCharsets.UTF_8));
@@ -62,11 +46,12 @@ public class BigQueryInputSplitTest {
     jobConf.set("hive.execution.engine", "mr");
     jobConf.set("has.map.work", "true");
     jobConf.set("hive.exec.plan", tempDir.toUri().toString());
+    // Even if hive.io.file.readcolumn.names holds another table's columns (HIVE-27115), MR
+    // selects all columns without deserializing hive.exec.plan.
     jobConf.set("hive.io.file.readcolumn.names", "other_col");
-    // Invoke getSelectedFields directly so this stays 100% offline with no GCP project/ADC needed.
-    Set<String> selected =
-        BigQueryInputSplit.getSelectedFields(jobConf, Arrays.asList("number", "text"));
-    assertEquals(new HashSet<>(Arrays.asList("number", "text")), selected);
+    List<String> columns = Arrays.asList("number", "text", "_partitiondate");
+    assertThat(BigQueryInputSplit.getSelectedFields(jobConf, columns))
+        .containsExactly("number", "text", "_PARTITIONDATE");
   }
 
   @Test

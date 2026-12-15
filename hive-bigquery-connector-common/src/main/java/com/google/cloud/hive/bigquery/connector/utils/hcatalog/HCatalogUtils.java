@@ -16,6 +16,7 @@
 package com.google.cloud.hive.bigquery.connector.utils.hcatalog;
 
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConfig;
+import com.google.common.collect.ImmutableSet;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.ObjectInputStream;
@@ -56,7 +57,11 @@ public class HCatalogUtils {
    */
   public static InputJobInfo deserializeHCatalogInputJobInfo(String serialized) {
     return deserializeJobInfoValue(
-        serialized, HCatConstants.HCAT_KEY_JOB_INFO, InputJobInfo.class, "HCatalog input job info");
+        serialized,
+        HCatConstants.HCAT_KEY_JOB_INFO,
+        InputJobInfo.class,
+        HCatalogObjectInputStream.INPUT_JOB_INFO_ALLOWED_CLASSES,
+        "HCatalog input job info");
   }
 
   /** Deserializes the HCatalog output job information object from the Hadoop conf. */
@@ -65,6 +70,7 @@ public class HCatalogUtils {
         conf.get(HCatConstants.HCAT_KEY_OUTPUT_INFO),
         HCatConstants.HCAT_KEY_OUTPUT_INFO,
         OutputJobInfo.class,
+        HCatalogObjectInputStream.OUTPUT_JOB_INFO_ALLOWED_CLASSES,
         "HCatalog output job info");
   }
 
@@ -74,21 +80,30 @@ public class HCatalogUtils {
    */
   public static Properties deserializeHCatalogProperties(String serialized, String key) {
     return deserializeJobInfoValue(
-        serialized, key, Properties.class, "HCatalog configuration properties");
+        serialized,
+        key,
+        Properties.class,
+        HCatalogObjectInputStream.PROPERTIES_ALLOWED_CLASSES,
+        "HCatalog configuration properties");
   }
 
   /**
-   * Same as {@code HCatUtil.deserialize()}, but only lets the classes that make up HCatalog job
-   * info objects be deserialized. See {@link HCatalogObjectInputStream}.
+   * Same as {@code HCatUtil.deserialize()}, but only lets classes in {@code allowedClasses} be
+   * deserialized. See {@link HCatalogObjectInputStream}.
    */
   private static <T> T deserializeJobInfoValue(
-      String value, String key, Class<T> expectedClass, String description) {
+      String value,
+      String key,
+      Class<T> expectedClass,
+      ImmutableSet<String> allowedClasses,
+      String description) {
     if (value == null || value.isEmpty()) {
       return null;
     }
     Object object;
     try (ObjectInputStream in =
-        new HCatalogObjectInputStream(new ByteArrayInputStream(HCatUtil.decodeBytes(value)))) {
+        new HCatalogObjectInputStream(
+            new ByteArrayInputStream(HCatUtil.decodeBytes(value)), allowedClasses)) {
       object = in.readObject();
     } catch (IOException | ClassNotFoundException e) {
       // Don't include the property value in the message
