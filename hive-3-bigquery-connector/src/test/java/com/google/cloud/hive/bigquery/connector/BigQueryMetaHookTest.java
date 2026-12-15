@@ -96,6 +96,35 @@ public class BigQueryMetaHookTest extends BigQueryMetaHookTestBase {
   }
 
   @Test
+  public void testPreAlterTableWithContextWithoutProperties() throws MetaException {
+    // Hive 3.1.2's default HiveMetaHook.preAlterTable dereferences context.getProperties()
+    // without a null check.
+    HiveMetaHook metaHook = createMetaHook(new Configuration());
+    Table allowedTable =
+        createTable(Collections.singletonMap("comment", "hello"), Collections.emptyMap());
+    metaHook.preAlterTable(allowedTable, new EnvironmentContext());
+
+    Table deniedTable =
+        createTable(
+            Collections.singletonMap("bq.credentials.key", SECRET_VALUE), Collections.emptyMap());
+    MetaException exception =
+        assertThrows(
+            MetaException.class,
+            () -> metaHook.preAlterTable(deniedTable, new EnvironmentContext()));
+    assertCreateOrAlterMessage(exception, "[bq.credentials.key]");
+
+    Table deniedSerdeTable =
+        createTable(
+            Collections.singletonMap("comment", "hello"),
+            Collections.singletonMap("bq.access.token", SECRET_VALUE));
+    exception =
+        assertThrows(
+            MetaException.class,
+            () -> metaHook.preAlterTable(deniedSerdeTable, new EnvironmentContext()));
+    assertCreateOrAlterMessage(exception, "[bq.access.token]");
+  }
+
+  @Test
   public void testPreAlterTableKeepsHiveRestrictions() {
     HiveMetaHook metaHook = createMetaHook(new Configuration());
     Table table = createTable(Collections.singletonMap("comment", "hello"), Collections.emptyMap());

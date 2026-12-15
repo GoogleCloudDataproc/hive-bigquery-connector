@@ -21,25 +21,31 @@ import java.io.InputStream;
 import java.io.InvalidClassException;
 import java.io.ObjectInputStream;
 import java.io.ObjectStreamClass;
+import java.util.Objects;
 
 /**
- * Reads HCatalog job info objects ({@code InputJobInfo}, {@code OutputJobInfo}) from Java
- * serialization, but only resolves the classes those objects are made of. Any other class (for
- * example a deserialization gadget smuggled in through a table property) is rejected before its
- * {@code readObject} method can run.
+ * Reads HCatalog configuration objects ({@code InputJobInfo}, {@code OutputJobInfo}, {@code
+ * Properties}) from Java serialization using a per-target class allowlist. Any class outside the
+ * target's allowlist (for example a deserialization gadget smuggled in through a configuration or
+ * table property) is rejected before its {@code readObject} method can run.
  *
  * <p>This is a {@code resolveClass} override rather than an {@code ObjectInputFilter} so that it
  * works on Java 8.
  *
  * <p>Note on {@code InputJobInfo}: {@code InputJobInfo.readObject} reads its {@code partitions}
  * field through a nested {@code ObjectInputStream} that it creates itself, so this allowlist
- * doesn't apply to that nested stream on Java 8. For this reason, {@code BigQueryInputFormat} never
- * deserializes {@code mapreduce.lib.hcat.job.info} from the job configuration at split or task
- * time; {@code InputJobInfo} is only deserialized once in {@code configureInputJobProperties} from
- * HCatalog's in-process {@code TableDesc.getJobProperties()} (where {@code partitions} hasn't been
- * populated yet).
+ * doesn't apply to that nested stream on Java 8. To keep that nested stream unreachable from other
+ * HCatalog deserialization entry points, {@code InputJobInfo} is allowed only in {@link
+ * #INPUT_JOB_INFO_ALLOWED_CLASSES} and excluded from {@link #OUTPUT_JOB_INFO_ALLOWED_CLASSES} and
+ * {@link #PROPERTIES_ALLOWED_CLASSES}. In addition, on Hive 2 and 3 {@code BigQueryInputFormat}
+ * never deserializes {@code mapreduce.lib.hcat.job.info} at split or task time: {@code
+ * InputJobInfo} is deserialized once in {@code configureInputJobProperties} from HCatalog's
+ * in-process {@code TableDesc.getJobProperties()} (where {@code partitions} hasn't been populated
+ * yet). On Hive 1, deserialization in {@code BigQueryInputFormat} is gated behind the
+ * digest-protected {@code bq.connector.hcat.input} marker.
  *
- * <p>Accepted risk: the allowlist includes {@code ArrayList} and {@code HashMap}, so a crafted
+ * <p>Accepted risk: {@link #INPUT_JOB_INFO_ALLOWED_CLASSES} and {@link
+ * #OUTPUT_JOB_INFO_ALLOWED_CLASSES} include {@code ArrayList} and {@code HashMap}, so a crafted
  * object graph (for example deeply nested lists used as map keys) can make deserialization spend
  * time exponential in its depth computing hash codes. A per-stream depth limit isn't used because
  * BigQuery allows 15 levels of nested STRUCT fields and each level adds about 3 levels of depth to
@@ -51,14 +57,17 @@ import java.io.ObjectStreamClass;
 public class HCatalogObjectInputStream extends ObjectInputStream {
 
   /**
-   * Classes found in serialized InputJobInfo and OutputJobInfo objects with Hive 1.2.1, 2.3.9, and
-   * 3.1.2, recorded from the connector's unit tests and Pig integration tests.
+   * Classes allowed when deserializing Java-serialized HCatalog {@link java.util.Properties}
+   * configuration entries (for example {@code mapreduce.lib.hcatoutput.hive.conf}). Excludes all
+   * HCatalog job info, Thrift, and collection classes other than {@code Properties} and its
+   * superclass {@code Hashtable}.
    */
-  static final ImmutableSet<String> ALLOWED_CLASSES =
+  static final ImmutableSet<String> PROPERTIES_ALLOWED_CLASSES =
+      ImmutableSet.of("java.util.Hashtable", "java.util.Properties");
+
+  private static final ImmutableSet<String> COMMON_JOB_INFO_ALLOWED_CLASSES =
       ImmutableSet.of(
           // HCatalog
-          "org.apache.hive.hcatalog.mapreduce.InputJobInfo",
-          "org.apache.hive.hcatalog.mapreduce.OutputJobInfo",
           "org.apache.hive.hcatalog.mapreduce.HCatTableInfo",
           "org.apache.hive.hcatalog.mapreduce.StorerInfo",
           "org.apache.hive.hcatalog.data.schema.HCatSchema",
@@ -84,15 +93,42 @@ public class HCatalogObjectInputStream extends ObjectInputStream {
           "java.util.Hashtable",
           "java.util.Properties");
 
-  public HCatalogObjectInputStream(InputStream in) throws IOException {
+  /**
+   * Classes found in serialized {@code InputJobInfo} objects with Hive 1.2.1, 2.3.9, and 3.1.2,
+   * recorded from the connector's unit tests and Pig integration tests. Excludes {@code
+   * OutputJobInfo}.
+   */
+  static final ImmutableSet<String> INPUT_JOB_INFO_ALLOWED_CLASSES =
+      ImmutableSet.<String>builder()
+          .addAll(COMMON_JOB_INFO_ALLOWED_CLASSES)
+          .add("org.apache.hive.hcatalog.mapreduce.InputJobInfo")
+          .build();
+
+  /**
+   * Classes found in serialized {@code OutputJobInfo} objects with Hive 1.2.1, 2.3.9, and 3.1.2,
+   * recorded from the connector's unit tests and Pig integration tests. Excludes {@code
+   * InputJobInfo} so its nested unfiltered {@code ObjectInputStream} cannot be reached when
+   * deserializing output job info.
+   */
+  static final ImmutableSet<String> OUTPUT_JOB_INFO_ALLOWED_CLASSES =
+      ImmutableSet.<String>builder()
+          .addAll(COMMON_JOB_INFO_ALLOWED_CLASSES)
+          .add("org.apache.hive.hcatalog.mapreduce.OutputJobInfo")
+          .build();
+
+  private final ImmutableSet<String> allowedClasses;
+
+  public HCatalogObjectInputStream(InputStream in, ImmutableSet<String> allowedClasses)
+      throws IOException {
     super(in);
+    this.allowedClasses = Objects.requireNonNull(allowedClasses, "allowedClasses");
   }
 
   @Override
   protected Class<?> resolveClass(ObjectStreamClass desc)
       throws IOException, ClassNotFoundException {
     String className = desc.getName();
-    if (!isAllowed(className)) {
+    if (!isAllowed(className, allowedClasses)) {
       throw new InvalidClassException(className, "Class not allowed in HCatalog job info objects");
     }
     return super.resolveClass(desc);
@@ -103,9 +139,9 @@ public class HCatalogObjectInputStream extends ObjectInputStream {
     throw new InvalidClassException("Proxy classes are not allowed in HCatalog job info objects");
   }
 
-  static boolean isAllowed(String className) {
+  static boolean isAllowed(String className, ImmutableSet<String> allowedClasses) {
     // Exact match only. None of the recorded objects contain arrays, so array classes (whose names
     // look like "[B" or "[Ljava.lang.String;") are rejected unless listed explicitly.
-    return ALLOWED_CLASSES.contains(className);
+    return allowedClasses.contains(className);
   }
 }

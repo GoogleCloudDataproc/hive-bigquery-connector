@@ -279,7 +279,7 @@ public abstract class TablePropertiesSecurityIntegrationTestsBase extends Integr
             "has table or SerDe properties that are not allowed for security reasons: "
                 + expectedKeys),
         message);
-    assertFalse(message.contains(SECRET_VALUE), message);
+    assertFalse(message.contains(value), message);
     // Dropping the table still works
     runHiveQuery("DROP TABLE " + TEST_TABLE_NAME);
   }
@@ -798,7 +798,7 @@ public abstract class TablePropertiesSecurityIntegrationTestsBase extends Integr
           "bq.temp.gcs.path",
           "bq.write.at.least.once"
         }) {
-      assertCreateTableRejected(null, "'" + key + "'='not-valid-kryo'", key);
+      assertCreateTableRejected(null, "'" + key + "'='" + SECRET_VALUE + "'", key);
     }
   }
 

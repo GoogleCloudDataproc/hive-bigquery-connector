@@ -732,15 +732,16 @@ case and leading or trailing whitespace:
   `bq.connector.credentials.digest`, `bq.connector.read.digest`, `bq.connector.split.claim`,
   `bq.connector.split.digest`, `bq.connector.hcat.input`, `bq.connector.read.session.values`,
   `bq.temp.gcs.path`, `bq.write.method`, and `bq.write.at.least.once`.
-* Hive and Hadoop query plan, code-loading, hook, committer, work-directory, query-ID, and
+* Hive and Hadoop query plan, code-loading, hook, committer, work-directory, query-ID, task-ID, and
   serialization keys: `hive.exec.plan`, `hive.rpc.query.plan`, `has.map.work`, `has.reduce.work`,
   `sarg.pushdown`, `hive.aux.jars.path`, `hive.reloadable.aux.jars.path`, `hive.jar.path`,
   `hive.jar.directory`, `hive.exec.pre.hooks`, `hive.exec.post.hooks`, `hive.exec.failure.hooks`,
   `hive.exec.driver.run.hooks`, `hive.query.lifetime.hooks`, `hive.semantic.analyzer.hook`,
   `hive.io.exception.handlers`, `hive.execution.engine`, `mapred.output.committer.class`,
   `mapreduce.outputcommitter.class`, `hive.tez.mapreduce.output.committer.class`, `hadoop.tmp.dir`,
-  `hive.query.id`, `pig.script.id`, `pig.job.submitted.timestamp`, `mapreduce.workflow.id`,
-  `io.serializations`, and `io.compression.codecs`.
+  `hive.query.id`, `hive.tez.vertex.index`, `mapred.task.id`, `mapreduce.task.attempt.id`,
+  `pig.script.id`, `pig.job.submitted.timestamp`, `mapreduce.workflow.id`, `io.serializations`, and
+  `io.compression.codecs`.
 
 `CREATE TABLE` and `ALTER TABLE ... SET TBLPROPERTIES` fail if they set any of these keys. Reads and
 writes of an existing table that has them fail with an error that lists the keys.
