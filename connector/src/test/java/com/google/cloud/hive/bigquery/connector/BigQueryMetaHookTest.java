@@ -173,6 +173,43 @@ public class BigQueryMetaHookTest {
   }
 
   @Test
+  public void testPreAlterTableAllowsRegularPropertiesWithEmptyEnvironmentContext()
+      throws MetaException {
+    // Hive 3.1.x's HiveMetaHook.preAlterTable dereferences context.getProperties() without a null
+    // check; an EnvironmentContext with null properties must not throw NullPointerException.
+    BigQueryMetaHook hook = new BigQueryMetaHook(new Configuration());
+    hook.preAlterTable(createTable(params("comment"), new HashMap<>()), new EnvironmentContext());
+  }
+
+  @Test
+  public void testPreAlterTableRejectsDeniedPropertiesWithEmptyEnvironmentContext() {
+    BigQueryMetaHook hook = new BigQueryMetaHook(new Configuration());
+    MetaException tableEx =
+        assertThrows(
+            MetaException.class,
+            () ->
+                hook.preAlterTable(
+                    createTable(params("bq.credentials.key"), new HashMap<>()),
+                    new EnvironmentContext()));
+    assertTrue(
+        tableEx.getMessage().startsWith("Table properties [bq.credentials.key] are not allowed"),
+        tableEx.getMessage());
+    assertFalse(tableEx.getMessage().contains(SECRET));
+
+    MetaException serdeEx =
+        assertThrows(
+            MetaException.class,
+            () ->
+                hook.preAlterTable(
+                    createTable(new HashMap<>(), params("bq.access.token")),
+                    new EnvironmentContext()));
+    assertTrue(
+        serdeEx.getMessage().startsWith("Table properties [bq.access.token] are not allowed"),
+        serdeEx.getMessage());
+    assertFalse(serdeEx.getMessage().contains(SECRET));
+  }
+
+  @Test
   public void testPreAlterTableKeepsHiveRuleForNonNativeTables() {
     BigQueryMetaHook hook = new BigQueryMetaHook(new Configuration());
     MetaException e =

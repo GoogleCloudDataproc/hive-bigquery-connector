@@ -71,7 +71,7 @@ public final class TablePropertiesValidator {
           CredentialsDigest.READ_SESSION_VALUES_KEY,
           CredentialsDigest.SPLIT_CLAIM_KEY,
           StorageHandlerCheck.GCS_TOKEN_KEY,
-          // Query plan, deserialization, code/JAR loading, hooks, and work-dir path keys
+          // Query plan, deserialization, code/JAR loading, hooks, task ID, and work-dir path keys
           "hive.exec.plan",
           "hive.rpc.query.plan",
           "has.map.work",
@@ -94,6 +94,9 @@ public final class TablePropertiesValidator {
           "hive.tez.mapreduce.output.committer.class",
           "hadoop.tmp.dir",
           "hive.query.id",
+          "hive.tez.vertex.index",
+          "mapred.task.id",
+          "mapreduce.task.attempt.id",
           "io.serializations",
           "io.compression.codecs");
 

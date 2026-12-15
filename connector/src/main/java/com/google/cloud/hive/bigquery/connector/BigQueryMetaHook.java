@@ -348,12 +348,12 @@ public class BigQueryMetaHook extends DefaultHiveMetaHook {
    */
   @Override
   public void preAlterTable(Table table, EnvironmentContext context) throws MetaException {
+    Map<String, String> contextProps = context == null ? null : context.getProperties();
     // Keep Hive's default rule that only ADDPROPS and DROPPROPS are allowed on non-native tables.
-    super.preAlterTable(table, context);
-    String alterOpType =
-        context == null || context.getProperties() == null
-            ? null
-            : context.getProperties().get(ALTER_TABLE_OPERATION_TYPE);
+    // Hive 3.1.2/3.1.3's HiveMetaHook.preAlterTable dereferences context.getProperties() without a
+    // null check, so pass null when properties are absent to avoid a NullPointerException.
+    super.preAlterTable(table, contextProps == null ? null : context);
+    String alterOpType = contextProps == null ? null : contextProps.get(ALTER_TABLE_OPERATION_TYPE);
     if ("DROPPROPS".equals(alterOpType)) {
       // UNSET TBLPROPERTIES only removes keys. Allow it even if other denied keys remain, so that
       // owners of existing tables can remove them one at a time.
