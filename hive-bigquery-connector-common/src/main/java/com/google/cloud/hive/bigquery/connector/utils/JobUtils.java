@@ -175,12 +175,9 @@ public class JobUtils {
   }
 
   public static Path getQueryTempOutputPath(Configuration conf, JobDetails jobDetails) {
-    // Honor HS2's resolved writeMethod from JobDetails when present so task and committer output
-    // paths always agree with HS2 and cannot be redirected by a mismatched JobConf.
-    String writeMethod = jobDetails.getWriteMethod();
-    if (writeMethod == null) {
-      writeMethod = HiveBigQueryConfig.from(conf, jobDetails.getTableProperties()).getWriteMethod();
-    }
+    // Require HS2's validated writeMethod from JobDetails so task and committer output paths
+    // always agree with HS2 and cannot fall back to a mismatched JobConf.
+    String writeMethod = jobDetails.getValidatedWriteMethod();
     return getQueryTempOutputPath(
         conf, jobDetails.getTableProperties(), jobDetails.getHmsDbTableName(), writeMethod);
   }
