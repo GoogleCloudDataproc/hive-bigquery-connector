@@ -104,6 +104,9 @@ public class TablePropertiesValidatorTest {
         "hive.tez.mapreduce.output.committer.class",
         "hadoop.tmp.dir",
         "hive.query.id",
+        "hive.tez.vertex.index",
+        "mapred.task.id",
+        "mapreduce.task.attempt.id",
         "io.serializations",
         "io.compression.codecs",
         // Mixed case
@@ -114,7 +117,10 @@ public class TablePropertiesValidatorTest {
         "BQ.OUTPUT.TABLES",
         "Hive.Io.Filter.Expr.Serialized",
         "Hive.Exec.Plan",
-        "Hadoop.Tmp.Dir"
+        "Hadoop.Tmp.Dir",
+        "Hive.Tez.Vertex.Index",
+        "MapRed.Task.Id",
+        "MapReduce.Task.Attempt.Id"
       })
   public void testDeniedKeys(String key) {
     assertTrue(TablePropertiesValidator.isDenied(key));
@@ -136,7 +142,8 @@ public class TablePropertiesValidatorTest {
         " BQ.Impersonation.service.account.for.user.bob",
         "\n bq.output.tables \r",
         " hive.io.filter.expr.serialized",
-        "\thive.exec.plan "
+        "\thive.exec.plan ",
+        " mapred.task.id "
       })
   public void testDeniedKeysWithSurroundingWhitespace(String key) {
     assertTrue(TablePropertiesValidator.isDenied(key));

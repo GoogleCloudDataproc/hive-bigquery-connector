@@ -662,14 +662,15 @@ case and leading or trailing whitespace:
   `...this.is.an.output.job...`, `bq.connector.query.id`, `hcat.output.schema`,
   `bq.connector.credentials.digest`, `bq.connector.read.digest`, `bq.connector.read.session.values`,
   `bq.connector.split.claim`, and `bq.connector.gcs.token`.
-* Hive and Hadoop plan, hook, committer, serialization, and path keys: `hive.exec.plan`,
+* Hive and Hadoop plan, hook, committer, serialization, task, and path keys: `hive.exec.plan`,
   `hive.rpc.query.plan`, `has.map.work`, `has.reduce.work`, `sarg.pushdown`, `hive.aux.jars.path`,
   `hive.reloadable.aux.jars.path`, `hive.jar.path`, `hive.jar.directory`, `hive.exec.pre.hooks`,
   `hive.exec.post.hooks`, `hive.exec.failure.hooks`, `hive.exec.driver.run.hooks`,
   `hive.query.lifetime.hooks`, `hive.semantic.analyzer.hook`, `hive.io.exception.handlers`,
   `hive.execution.engine`, `mapred.output.committer.class`, `mapreduce.outputcommitter.class`,
   `hive.tez.mapreduce.output.committer.class`, `hadoop.tmp.dir`, `hive.query.id`,
-  `io.serializations`, and `io.compression.codecs`.
+  `hive.tez.vertex.index`, `mapred.task.id`, `mapreduce.task.attempt.id`, `io.serializations`, and
+  `io.compression.codecs`.
 
 `CREATE TABLE` and `ALTER TABLE ... SET TBLPROPERTIES` fail if they set any of these keys. Reads and
 writes of an existing table that has them fail with an error that lists the keys. To fix such a
