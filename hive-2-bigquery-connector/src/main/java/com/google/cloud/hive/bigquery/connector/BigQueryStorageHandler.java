@@ -15,6 +15,8 @@
  */
 package com.google.cloud.hive.bigquery.connector;
 
+import com.google.cloud.hive.bigquery.connector.config.TablePropertiesValidator;
+import java.util.SortedSet;
 import org.apache.hadoop.hive.metastore.HiveMetaHook;
 
 public class BigQueryStorageHandler extends BigQueryStorageHandlerBase {
@@ -22,5 +24,11 @@ public class BigQueryStorageHandler extends BigQueryStorageHandlerBase {
   @Override
   public HiveMetaHook getMetaHook() {
     return new Hive2BigQueryMetaHook(conf);
+  }
+
+  @Override
+  protected String getDeniedTablePropertiesMessage(String tableName, SortedSet<String> deniedKeys) {
+    // Hive 1 and 2 reject every ALTER TABLE on non-native tables, even UNSET TBLPROPERTIES
+    return TablePropertiesValidator.readWriteErrorMessageWithoutAlterTable(tableName, deniedKeys);
   }
 }

@@ -264,9 +264,10 @@ public class HiveBigQueryConfig
 
   public static HiveBigQueryConfig from(Configuration conf, Map<String, String> tableParameters) {
     ImmutableMap<String, String> confAsMap = convertHadoopConfigurationToMap(conf);
-    if (tableParameters == null) {
-      tableParameters = new HashMap<>();
-    }
+    // Drop credential, impersonation, and internal keys rather than throwing, so that DROP TABLE
+    // and other metadata operations still work on tables that have them. Reads and writes on such
+    // tables are rejected earlier, in the storage handler.
+    tableParameters = TablePropertiesValidator.withoutDeniedKeys(tableParameters);
     HiveBigQueryConfig opts = new HiveBigQueryConfig();
     opts.traceId = Optional.of(getTraceId(conf));
     opts.proxyConfig = HiveBigQueryProxyConfig.from(conf);
