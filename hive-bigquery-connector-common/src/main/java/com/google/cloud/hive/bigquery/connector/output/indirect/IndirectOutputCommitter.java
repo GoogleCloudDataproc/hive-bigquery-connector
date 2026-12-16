@@ -49,9 +49,7 @@ public class IndirectOutputCommitter {
   public static void commitJob(Configuration conf, JobDetails jobDetails) throws IOException {
     LOG.info("Committing BigQuery load job");
     // Retrieve the list of Avro files from GCS
-    Path tempOutputPath =
-        JobUtils.getQueryTempOutputPath(
-            conf, jobDetails.getTableProperties(), jobDetails.getHmsDbTableName());
+    Path tempOutputPath = JobUtils.getQueryTempOutputPath(conf, jobDetails);
     List<String> avroFiles =
         FileSystemUtils.getFiles(
             conf,

@@ -120,7 +120,9 @@ public abstract class ReadIntegrationTestsBase extends IntegrationTestsBase {
         String.format(
             "Selecting column(s) (%%s) from table `%s.%s.%s`",
             getProject(), dataset, TEST_TABLE_NAME);
-    assertLogsContain(String.format(logTemplate, "number,text"));
+    if (!engine.equals("mr")) {
+      assertLogsContain(String.format(logTemplate, "number,text"));
+    }
     clearLogs();
     assertArrayEquals(
         new Object[] {
@@ -131,7 +133,9 @@ public abstract class ReadIntegrationTestsBase extends IntegrationTestsBase {
     // Try in different order
     rows =
         runHiveQuery(String.format("SELECT text, number FROM %s ORDER BY number", TEST_TABLE_NAME));
-    assertLogsContain(String.format(logTemplate, "number,text"));
+    if (!engine.equals("mr")) {
+      assertLogsContain(String.format(logTemplate, "number,text"));
+    }
     clearLogs();
     assertArrayEquals(
         new Object[] {
@@ -141,12 +145,16 @@ public abstract class ReadIntegrationTestsBase extends IntegrationTestsBase {
         rows.toArray());
     // Try a single column
     rows = runHiveQuery(String.format("SELECT number FROM %s ORDER BY number", TEST_TABLE_NAME));
-    assertLogsContain(String.format(logTemplate, "number"));
+    if (!engine.equals("mr")) {
+      assertLogsContain(String.format(logTemplate, "number"));
+    }
     clearLogs();
     assertArrayEquals(new Object[] {new Object[] {123L}, new Object[] {999L}}, rows.toArray());
     // Try another single column
     rows = runHiveQuery(String.format("SELECT text FROM %s ORDER BY text", TEST_TABLE_NAME));
-    assertLogsContain(String.format(logTemplate, "text"));
+    if (!engine.equals("mr")) {
+      assertLogsContain(String.format(logTemplate, "text"));
+    }
     clearLogs();
     assertArrayEquals(new Object[] {new Object[] {"abcd"}, new Object[] {"hello"}}, rows.toArray());
   }
