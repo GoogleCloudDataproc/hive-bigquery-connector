@@ -334,6 +334,35 @@ public class StorageHandlerCheckTest {
   }
 
   @Test
+  public void testAbortJobSkipsJobDetailsWithDeniedProperty(@TempDir Path tempDir)
+      throws Exception {
+    JobConf jobConf = new JobConf();
+    jobConf.set("fs.defaultFS", "file:///");
+    jobConf.set("hadoop.tmp.dir", tempDir.toString());
+    jobConf.set("hive.query.id", "q_denied_abort");
+    // Unresolvable provider ensures DirectOutputCommitter.abortJob fails deterministically even if
+    // the test environment has GCP credentials.
+    jobConf.set("bq.access.token.provider.fqcn", "com.example.DoesNotExist");
+
+    JobDetails deniedDetails = new JobDetails();
+    Properties deniedProps = new Properties();
+    deniedProps.setProperty("name", "default.mytable");
+    deniedProps.setProperty("storage_handler", StorageHandlerCheck.STORAGE_HANDLER_CLASS);
+    deniedProps.setProperty("bq.access.token", "fake-test-token-value");
+    deniedDetails.setTableProperties(deniedProps);
+    deniedDetails.setWriteMethod(HiveBigQueryConfig.WRITE_METHOD_DIRECT);
+    deniedDetails.writeFile(jobConf);
+
+    org.apache.hadoop.fs.Path detailsPath = deniedDetails.getFilePath(jobConf);
+    assertTrue(detailsPath.getFileSystem(jobConf).exists(detailsPath));
+
+    // Denied table properties must cause abortJob to skip before initializing BigQuery or cleaning
+    // up.
+    OutputCommitterUtils.abortJob(jobConf, "default.mytable");
+    assertTrue(detailsPath.getFileSystem(jobConf).exists(detailsPath));
+  }
+
+  @Test
   public void testRecordWriterRejectsDeniedWritePropsAndInvalidWriteMethod(@TempDir Path tempDir)
       throws Exception {
     JobConf jobConf = new JobConf();
