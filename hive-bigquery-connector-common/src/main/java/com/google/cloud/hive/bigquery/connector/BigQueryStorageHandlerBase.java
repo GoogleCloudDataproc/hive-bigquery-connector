@@ -290,10 +290,14 @@ public abstract class BigQueryStorageHandlerBase
     Map<String, String> hiveConfOverrides =
         HiveCompat.getInstance().getHCatalogHiveConfOverrides(jobConf);
     Credentials credentials = jobConf.getCredentials();
-    for (Map.Entry<String, String> secret :
+    Map<String, String> secrets =
         StorageHandlerCheck.createReadJobSecrets(
-                jobConf, tableDesc.getProperties(), hiveConfOverrides)
-            .entrySet()) {
+            jobConf, tableDesc.getProperties(), hiveConfOverrides);
+    if (!secrets.containsKey(CredentialsDigest.SPLIT_DIGEST_KEY)) {
+      // Clear any stale split digest left in shared Credentials when no hive-site overrides apply.
+      credentials.removeSecretKey(new Text(CredentialsDigest.SPLIT_DIGEST_KEY));
+    }
+    for (Map.Entry<String, String> secret : secrets.entrySet()) {
       credentials.addSecretKey(
           new Text(secret.getKey()), secret.getValue().getBytes(StandardCharsets.UTF_8));
     }

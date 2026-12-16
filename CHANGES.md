@@ -26,13 +26,11 @@
   `bq.connector.hcat.input` marker), ignore `mapreduce.lib.hcatoutput.info` on Hive writes, block
   Kryo deserialization via `hive.io.filter.*` (including cross-table MapReduce self-joins), remove
   `Utilities.getMapWork` plan deserialization in `BigQueryInputSplit`, prefer `hive.query.id` over
-  `bq.connector.query.id`, validate table names and query IDs against path traversal, verify
-  `StorageHandlerCheck` and HS2-resolved `writeMethod` on loaded `JobDetails`, and fix Hive 3
-  HCatalog reads when `hive-site.xml` sets covered properties. Because HIVE-27115 makes
-  `hive.io.file.readcolumn.names` unreliable across multi-table MapReduce map works, MapReduce jobs
-  now select all columns of BigQuery tables (Tez, fetch tasks, and HCatalog still prune columns).
-* Fix Kerberos MapReduce tasks reading BigQuery when `mapreduce.job.credentials.binary` differs
-  from the task's `HADOOP_TOKEN_FILE_LOCATION`.
+  `bq.connector.query.id`, validate table names and query IDs against path traversal, and verify
+  `StorageHandlerCheck` and HS2-resolved `writeMethod` on loaded `JobDetails`. Because HIVE-27115
+  makes `hive.io.file.readcolumn.names` unreliable across multi-table MapReduce map works,
+  MapReduce jobs now select all columns of BigQuery tables (Tez, fetch tasks, and HCatalog still
+  prune columns).
 * Upgraded bundled dependencies, added shading verification, and updated Maven Central publishing URL to remediate CVEs.
 * Added support for Dataproc 2.2.
 * Added support for customer-managed encryption key (CMEK).

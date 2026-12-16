@@ -188,6 +188,26 @@ public class BigQueryStorageHandlerTest extends BigQueryStorageHandlerTestBase {
   }
 
   @Test
+  public void testHCatalogClearsStaleSplitDigestWhenNoHiveConfOverrides() throws Exception {
+    JobConf jobConf = new JobConf(false);
+    jobConf
+        .getCredentials()
+        .addSecretKey(
+            new Text(CredentialsDigest.SPLIT_DIGEST_KEY),
+            "stale-split-digest".getBytes(StandardCharsets.UTF_8));
+
+    TableDesc tableDesc = tableDesc();
+    Map<String, String> hcatJobProps = new HashMap<>();
+    hcatJobProps.put(HCatConstants.HCAT_KEY_JOB_INFO, serializedSampleInputJobInfo());
+    tableDesc.setJobProperties(hcatJobProps);
+
+    handlerWithJobConf(jobConf).configureInputJobProperties(tableDesc, new HashMap<>());
+
+    assertThat(secret(jobConf, CredentialsDigest.SPLIT_DIGEST_KEY)).isNull();
+    StorageHandlerCheck.checkAndClaimSplitConf(jobConf);
+  }
+
+  @Test
   public void testHCatalogWithPlainConfigurationFailsFastOnHive3() throws Exception {
     BigQueryStorageHandler handler = new BigQueryStorageHandler();
     handler.setConf(new Configuration(false));

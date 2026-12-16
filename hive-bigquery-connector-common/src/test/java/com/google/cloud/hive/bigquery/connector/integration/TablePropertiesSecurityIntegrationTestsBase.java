@@ -958,18 +958,39 @@ public abstract class TablePropertiesSecurityIntegrationTestsBase extends Integr
         "attacker-project",
         "materializationDataset",
         "attacker_dataset");
+    String union =
+        String.format(
+            "SELECT * FROM (SELECT number FROM %s UNION ALL SELECT number FROM %s) u",
+            TEXT_TABLE_NAME, TEST_TABLE_NAME);
     if (engine.equals("mr")) {
-      assertQueryRejected(
-          engine,
-          String.format(
-              "INSERT INTO %s SELECT number, text FROM %s", TEXT_TABLE_NAME, TEST_TABLE_NAME),
-          CREDENTIALS_CHANGED_ERROR);
-      assertQueryRejected(
-          engine,
-          String.format(
-              "SELECT * FROM (SELECT number FROM %s UNION ALL SELECT number FROM %s) u",
-              TEXT_TABLE_NAME, TEST_TABLE_NAME),
-          CREDENTIALS_CHANGED_ERROR);
+      assertQueryRejected(engine, union, CREDENTIALS_CHANGED_ERROR);
+    } else {
+      // Tez isolates each UNION branch into its own vertex configuration, so the BigQuery read
+      // succeeds without picking up the text table's injected view/materialization properties.
+      List<Object[]> rows = runHiveQuery(union);
+      List<Long> numbers =
+          rows.stream().map(row -> (Long) row[0]).sorted().collect(Collectors.toList());
+      assertEquals(Arrays.asList(123L, 123L), numbers);
+    }
+
+    String insertIntoText =
+        String.format(
+            "INSERT INTO %s SELECT number, text FROM %s", TEXT_TABLE_NAME, TEST_TABLE_NAME);
+    if (engine.equals("mr") || isHive2OrLater()) {
+      // On MR (Hive 1-3), HiveOutputFormatImpl.checkOutputSpecs copies the output text table's
+      // properties into the job configuration before split computation. On Hive 2+ Tez,
+      // TezTask.build calls checkOutputSpec on the map vertex's JobConf before creating the
+      // vertex, so the output text table's properties reach BigQueryInputFormat.getSplits there
+      // too.
+      assertQueryRejected(engine, insertIntoText, CREDENTIALS_CHANGED_ERROR);
+    } else {
+      // Hive 1's TezTask.build doesn't call checkOutputSpec, so BigQueryInputFormat never sees
+      // the output text table's properties and the insert succeeds.
+      runHiveQuery(insertIntoText);
+      List<Object[]> rows = runHiveQuery("SELECT number FROM " + TEXT_TABLE_NAME);
+      List<Long> numbers =
+          rows.stream().map(row -> (Long) row[0]).sorted().collect(Collectors.toList());
+      assertEquals(Arrays.asList(123L, 123L), numbers);
     }
 
     // Tainting text table tries to inject write-only and connector hook properties

@@ -794,16 +794,25 @@ let trusted users create tables.
 On Hive 3.x, split computation also fails if the job configuration sets
 `mapreduce.job.credentials.json`, or sets `mapreduce.job.credentials.binary` to a file other than
 the one in the `HADOOP_TOKEN_FILE_LOCATION` environment variable, because these files can add job
-secrets.
+secrets. On Tez, when a YARN launcher such as Oozie sets `mapreduce.job.credentials.binary` to the
+launcher container's `HADOOP_TOKEN_FILE_LOCATION`, the default
+`hive.tez.input.generate.splits.in.am=true` runs `BigQueryInputFormat.getSplits` inside the Tez
+Application Master container. Because that container has a different `HADOOP_TOKEN_FILE_LOCATION`,
+the credentials-file check fails. For those jobs, set `hive.tez.input.generate.splits.in.am=false`
+so Hive generates splits on the launcher JVM instead.
 
 For Pig and HCatalog jobs, the connector only deserializes the classes that make up HCatalog's job
 information objects. On Hive 2.x and 3.x, it extracts metadata from `mapreduce.lib.hcat.job.info`
 once during `configureInputJobProperties` and never deserializes it during split computation or task
 execution. On Hive 1.x (where HCatalog hasn't populated `InputJobInfo.partitions` yet during
 `configureInputJobProperties`), allowlisted deserialization is deferred to `BigQueryInputFormat`
-only when the digest-protected `bq.connector.hcat.input` marker is set. On Hive 3.x, HCatalog
-readers must pass a MapReduce `Job` or `JobConf` (not a plain `Configuration`) to
-`HCatInputFormat.setInput` so the connector can record its read job secrets.
+only when the digest-protected `bq.connector.hcat.input` marker is set.
+
+On Hive 3.x, HCatalog readers must pass a MapReduce `Job` or `JobConf` (not a plain `Configuration`)
+to `HCatInputFormat.setInput` so the connector can record its read job secrets. Hive 3.x job secrets
+do not currently support jobs with multiple `HCatLoader` inputs, because all loaders in one job
+share a single Hadoop `Credentials` object. For example, a Pig script cannot load multiple BigQuery
+tables or combine a BigQuery view with another BigQuery table in the same job.
 
 To avoid Kryo deserialization of `hive.exec.plan` from shared MapReduce job configurations,
 MapReduce jobs select all columns of BigQuery tables (Tez, fetch tasks, and HCatalog still prune
