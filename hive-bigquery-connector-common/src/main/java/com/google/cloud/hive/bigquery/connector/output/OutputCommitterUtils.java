@@ -79,10 +79,16 @@ public class OutputCommitterUtils {
     String writeMethod;
     try {
       StorageHandlerCheck.check(jobDetails.getTableProperties());
+      SortedSet<String> deniedKeys =
+          TablePropertiesValidator.findDeniedKeys(jobDetails.getTableProperties());
+      if (!deniedKeys.isEmpty()) {
+        throw new IllegalArgumentException(
+            TablePropertiesValidator.readWriteErrorMessage(hmsDbTableName, deniedKeys));
+      }
       writeMethod = jobDetails.getValidatedWriteMethod();
     } catch (IllegalArgumentException e) {
-      // Don't fail: aborting runs after another failure, and a table that doesn't use the
-      // connector's storage handler never had anything written by the connector
+      // Don't fail: aborting runs after another failure, and a table that fails validation
+      // never had anything written by the connector
       LOG.warn("Skipping the abort for table {}: {}", hmsDbTableName, e.getMessage());
       return;
     }

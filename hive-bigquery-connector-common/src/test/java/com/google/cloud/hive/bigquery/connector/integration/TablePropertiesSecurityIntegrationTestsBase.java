@@ -990,6 +990,10 @@ public abstract class TablePropertiesSecurityIntegrationTestsBase extends Integr
       assertQueryRejected(engine, insert, CREDENTIALS_CHANGED_ERROR);
       TableResult result = runBqQuery("SELECT * FROM `${dataset}." + TEST_TABLE_NAME + "`");
       assertEquals(1L, result.getTotalRows());
+    } else {
+      runHiveQuery(insert);
+      TableResult result = runBqQuery("SELECT * FROM `${dataset}." + TEST_TABLE_NAME + "`");
+      assertEquals(2L, result.getTotalRows());
     }
   }
 }
