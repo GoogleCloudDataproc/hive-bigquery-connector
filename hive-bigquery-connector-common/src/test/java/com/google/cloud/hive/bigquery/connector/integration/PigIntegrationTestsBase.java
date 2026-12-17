@@ -23,6 +23,8 @@ import com.google.cloud.hive.bigquery.connector.TestUtils;
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConfig;
 import com.google.common.collect.Streams;
 import java.io.IOException;
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
@@ -37,6 +39,7 @@ import java.util.stream.Collectors;
 import org.apache.hive.common.util.HiveVersionInfo;
 import org.apache.pig.ExecType;
 import org.apache.pig.PigServer;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
@@ -280,5 +283,60 @@ public abstract class PigIntegrationTestsBase extends IntegrationTestsBase {
     assertEquals(0, entry.get(1).getRepeatedValue().size());
     // Make sure things are correctly cleaned up
     checkThatWorkDirsHaveBeenCleaned();
+  }
+
+  /**
+   * On Hive 3, HCatBaseInputFormat.getSplits unpacks hive-site.xml overrides into the split JobConf
+   * while HCatRecordReader does not. Reading a BigQuery table via Pig HCatLoader must succeed when
+   * hive-site.xml sets a digest-covered property (such as fs.gs.block.size or
+   * bq.work.dir.name.prefix).
+   */
+  @Test
+  public void testReadWithCoveredKeyInHiveSite() throws IOException {
+    initHive("mr");
+    createExternalTable(
+        TestUtils.TEST_TABLE_NAME,
+        TestUtils.HIVE_TEST_TABLE_DDL,
+        TestUtils.BIGQUERY_TEST_TABLE_DDL);
+    runBqQuery(
+        String.format("INSERT `${dataset}.%s` VALUES (123, 'hello')", TestUtils.TEST_TABLE_NAME));
+
+    Path hiveSiteDir = Files.createTempDirectory("pig-hive-site");
+    Path hiveSiteXml = hiveSiteDir.resolve("hive-site.xml");
+    Files.write(
+        hiveSiteXml,
+        String.join(
+                "\n",
+                "<configuration>",
+                "  <property>",
+                "    <name>fs.gs.block.size</name>",
+                "    <value>134217728</value>",
+                "  </property>",
+                "  <property>",
+                "    <name>bq.work.dir.name.prefix</name>",
+                "    <value>hive-bq-site-</value>",
+                "  </property>",
+                "</configuration>")
+            .getBytes(StandardCharsets.UTF_8));
+
+    Path outputDir = Files.createTempDirectory("pig-hive-site-out");
+    ClassLoader previousCl = Thread.currentThread().getContextClassLoader();
+    try (URLClassLoader hiveSiteCl =
+        new URLClassLoader(new URL[] {hiveSiteDir.toUri().toURL()}, previousCl)) {
+      Thread.currentThread().setContextClassLoader(hiveSiteCl);
+      PigServer pigServer = new PigServer(ExecType.LOCAL, hive.getHiveConf());
+      pigServer.registerQuery(
+          String.format(
+              "result = LOAD '%s' USING org.apache.hive.hcatalog.pig.HCatLoader();",
+              TestUtils.TEST_TABLE_NAME));
+      pigServer.registerQuery(
+          String.format(
+              "STORE result INTO '%s/output' USING PigStorage('\t');", outputDir.toString()));
+    } finally {
+      Thread.currentThread().setContextClassLoader(previousCl);
+    }
+
+    String contents = readFileContents(outputDir.resolve("output"), "part-");
+    assertEquals("123\thello", contents);
   }
 }

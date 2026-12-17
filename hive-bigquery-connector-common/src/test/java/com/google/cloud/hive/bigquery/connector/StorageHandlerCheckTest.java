@@ -22,6 +22,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.google.cloud.hive.bigquery.connector.config.CredentialsDigest;
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConfig;
+import com.google.cloud.hive.bigquery.connector.input.BigQueryInputFormat;
+import com.google.cloud.hive.bigquery.connector.input.BigQueryInputSplit;
 import com.google.cloud.hive.bigquery.connector.output.BigQueryOutputFormat;
 import com.google.cloud.hive.bigquery.connector.output.OutputCommitterUtils;
 import java.io.FileNotFoundException;
@@ -33,6 +35,8 @@ import org.apache.hadoop.mapred.JobConf;
 import org.apache.hive.hcatalog.common.HCatConstants;
 import org.apache.hive.hcatalog.common.HCatUtil;
 import org.apache.hive.hcatalog.mapreduce.OutputJobInfo;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -56,6 +60,18 @@ public class StorageHandlerCheckTest {
     jobConf.set("bq.table", "myproject.mydataset.mytable");
     jobConf.set("bq.access.token.provider.fqcn", "com.example.DoesNotExist");
     return jobConf;
+  }
+
+  // These tests cover Hive versions without job secrets (Hive 1 and 2). See
+  // StorageHandlerCheckJobSecretsTest for Hive 3.
+  @BeforeEach
+  public void useJobConfChecks() {
+    StorageHandlerCheck.setUsesJobSecretsForTesting(false);
+  }
+
+  @AfterEach
+  public void restoreDetection() {
+    StorageHandlerCheck.setUsesJobSecretsForTesting(null);
   }
 
   private static void assertStorageHandlerRequired(Throwable e) {
@@ -107,6 +123,19 @@ public class StorageHandlerCheckTest {
   }
 
   @Test
+  public void testInputFormatRejectsNativeTable() {
+    BigQueryInputFormat inputFormat = new BigQueryInputFormat();
+    assertStorageHandlerRequired(
+        assertThrows(
+            IllegalArgumentException.class, () -> inputFormat.getSplits(nativeTableJobConf(), 1)));
+    assertStorageHandlerRequired(
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                inputFormat.getRecordReader(new BigQueryInputSplit(), nativeTableJobConf(), null)));
+  }
+
+  @Test
   public void testOutputFormatRejectsNativeTable() {
     BigQueryOutputFormat outputFormat = new BigQueryOutputFormat();
     Properties tableProperties = new Properties();
@@ -149,16 +178,61 @@ public class StorageHandlerCheckTest {
           + " settings are in hive.conf.hidden.list). Credential settings in the job"
           + " configuration: [bq.access.token.provider.fqcn, fs.gs.auth.type]";
 
-  /** A JobConf like the one Hive builds for a connector table, with the compile-time digest. */
+  /** A JobConf like the one Hive builds for a connector table, with the compile-time digests. */
   private static JobConf connectorTableJobConf() {
     JobConf jobConf = new JobConf(false);
     jobConf.set("bq.table", "myproject.mydataset.mytable");
     jobConf.set("fs.gs.auth.type", "ACCESS_TOKEN_PROVIDER");
     jobConf.set(
+        CredentialsDigest.READ_DIGEST_KEY,
+        CredentialsDigest.compute(jobConf, CredentialsDigest.Scope.READ));
+    jobConf.set(
         CredentialsDigest.DIGEST_KEY,
         CredentialsDigest.compute(jobConf, CredentialsDigest.Scope.WRITE));
     jobConf.set("storage_handler", StorageHandlerCheck.STORAGE_HANDLER_CLASS);
     return jobConf;
+  }
+
+  @Test
+  public void testGetSplitsRemovesStorageHandler() {
+    // Hive passes the same configuration to the input format of the next table it reads, so a
+    // native table read later can't reuse this table's storage_handler.
+    JobConf jobConf = connectorTableJobConf();
+    // Make building the BigQuery client fail right away, without any network call, by recording
+    // a token provider class that doesn't exist in the compile-time digest.
+    jobConf.set("bq.access.token.provider.fqcn", "com.example.DoesNotExist");
+    jobConf.set(
+        CredentialsDigest.READ_DIGEST_KEY,
+        CredentialsDigest.compute(jobConf, CredentialsDigest.Scope.READ));
+    BigQueryInputFormat inputFormat = new BigQueryInputFormat();
+    assertThrows(RuntimeException.class, () -> inputFormat.getSplits(jobConf, 1));
+    assertEquals(null, jobConf.get("storage_handler"));
+    assertStorageHandlerRequired(
+        assertThrows(IllegalArgumentException.class, () -> inputFormat.getSplits(jobConf, 1)));
+  }
+
+  @Test
+  public void testGetSplitsRejectsChangedCredentials() {
+    JobConf jobConf = connectorTableJobConf();
+    jobConf.set("bq.access.token.provider.fqcn", "com.example.DoesNotExist");
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class, () -> new BigQueryInputFormat().getSplits(jobConf, 1));
+    assertEquals(CREDENTIALS_CHANGED, e.getMessage());
+  }
+
+  @Test
+  public void testGetRecordReaderRejectsChangedCredentials() {
+    JobConf jobConf = connectorTableJobConf();
+    // Fetch tasks call getRecordReader with the configuration getSplits removed it from
+    jobConf.unset("storage_handler");
+    jobConf.set("bq.access.token.provider.fqcn", "com.example.DoesNotExist");
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                new BigQueryInputFormat().getRecordReader(new BigQueryInputSplit(), jobConf, null));
+    assertEquals(CREDENTIALS_CHANGED, e.getMessage());
   }
 
   @Test
@@ -199,6 +273,27 @@ public class StorageHandlerCheckTest {
                 new BigQueryOutputFormat()
                     .getHiveRecordWriter(
                         jobConf, null, Writable.class, false, tableProperties, null)));
+  }
+
+  @Test
+  public void testInputFormatDoesNotDeserializeHCatalogJobInfoForNativeTable() {
+    JobConf jobConf = nativeTableJobConf();
+    // Not a valid serialized object: deserializing it would fail with a different error
+    jobConf.set("mapreduce.lib.hcat.job.info", "AAAA");
+    assertStorageHandlerRequired(
+        assertThrows(
+            IllegalArgumentException.class, () -> new BigQueryInputFormat().getSplits(jobConf, 1)));
+  }
+
+  @Test
+  public void testGetRecordReaderOnlyAcceptsItsOwnSplits() {
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> new BigQueryInputFormat().getRecordReader(null, connectorTableJobConf(), null));
+    assertEquals(
+        "The BigQuery connector's input format can only read splits that it created",
+        e.getMessage());
   }
 
   @Test
@@ -331,6 +426,46 @@ public class StorageHandlerCheckTest {
 
     // Empty JSON causes Gson to return null; abortJob must return cleanly without NPE.
     OutputCommitterUtils.abortJob(jobConf, "default.mytable");
+  }
+
+  @Test
+  public void testMrMultiTableViewThenTableRestoresSessionReadValuesWithoutJobSecrets() {
+    // Simulates Hive 1/2 (no job secrets): snapshot is stored in jobProperties.
+    JobConf sessionConf = new JobConf(false);
+    sessionConf.set("hive.execution.engine", "mr");
+    sessionConf.set("hive.exec.plan", "/tmp/fake-plan");
+    sessionConf.set("bq.access.token.provider.fqcn", "com.example.DoesNotExist");
+    sessionConf.set("viewsEnabled", "false");
+
+    Properties viewProps = new Properties();
+    viewProps.setProperty("viewsEnabled", "true");
+    viewProps.setProperty("materializationDataset", "view_ds");
+
+    JobConf sharedNewJob = new JobConf(sessionConf);
+    sharedNewJob.set("storage_handler", StorageHandlerCheck.STORAGE_HANDLER_CLASS);
+    sharedNewJob.set("viewsEnabled", "true");
+    sharedNewJob.set("materializationDataset", "view_ds");
+    sharedNewJob.set(
+        CredentialsDigest.READ_DIGEST_KEY,
+        CredentialsDigest.compute(sessionConf, viewProps, CredentialsDigest.Scope.READ));
+    sharedNewJob.set(
+        CredentialsDigest.READ_SESSION_VALUES_KEY,
+        CredentialsDigest.encodeReadSessionValues(sessionConf));
+
+    BigQueryInputFormat inputFormat = new BigQueryInputFormat();
+    assertThrows(RuntimeException.class, () -> inputFormat.getSplits(sharedNewJob, 1));
+
+    // After View 1's getSplits returns, session values are restored and snapshot key is unset.
+    assertEquals("false", sharedNewJob.get("viewsEnabled"));
+    assertEquals(null, sharedNewJob.get("materializationDataset"));
+    assertEquals(null, sharedNewJob.getRaw(CredentialsDigest.READ_SESSION_VALUES_KEY));
+
+    // Table 2 (plain BigQuery table) applies its job properties and succeeds.
+    sharedNewJob.set("storage_handler", StorageHandlerCheck.STORAGE_HANDLER_CLASS);
+    sharedNewJob.set(
+        CredentialsDigest.READ_DIGEST_KEY,
+        CredentialsDigest.compute(sessionConf, CredentialsDigest.Scope.READ));
+    StorageHandlerCheck.checkAndClaimSplitConf(sharedNewJob);
   }
 
   @Test

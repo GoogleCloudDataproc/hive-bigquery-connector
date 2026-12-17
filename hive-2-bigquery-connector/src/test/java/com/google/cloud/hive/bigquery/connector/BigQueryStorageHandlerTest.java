@@ -15,6 +15,10 @@
  */
 package com.google.cloud.hive.bigquery.connector;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
+
+import org.junit.jupiter.api.Test;
+
 public class BigQueryStorageHandlerTest extends BigQueryStorageHandlerTestBase {
 
   @Override
@@ -25,5 +29,10 @@ public class BigQueryStorageHandlerTest extends BigQueryStorageHandlerTestBase {
   @Override
   protected boolean hiveAllowsAlterTable() {
     return false;
+  }
+
+  @Test
+  public void testUsesJobSecretsIsFalseOnHive2() {
+    assertFalse(StorageHandlerCheck.usesJobSecrets());
   }
 }

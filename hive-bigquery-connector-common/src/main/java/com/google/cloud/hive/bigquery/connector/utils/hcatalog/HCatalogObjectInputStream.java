@@ -37,7 +37,12 @@ import java.util.Objects;
  * doesn't apply to that nested stream on Java 8. To keep that nested stream unreachable from other
  * HCatalog deserialization entry points, {@code InputJobInfo} is allowed only in {@link
  * #INPUT_JOB_INFO_ALLOWED_CLASSES} and excluded from {@link #OUTPUT_JOB_INFO_ALLOWED_CLASSES} and
- * {@link #PROPERTIES_ALLOWED_CLASSES}.
+ * {@link #PROPERTIES_ALLOWED_CLASSES}. In addition, on Hive 2 and 3 {@code BigQueryInputFormat}
+ * never deserializes {@code mapreduce.lib.hcat.job.info} at split or task time: {@code
+ * InputJobInfo} is deserialized once in {@code configureInputJobProperties} from HCatalog's
+ * in-process {@code TableDesc.getJobProperties()} (where {@code partitions} hasn't been populated
+ * yet). On Hive 1, deserialization in {@code BigQueryInputFormat} is gated behind the
+ * digest-protected {@code bq.connector.hcat.input} marker.
  *
  * <p>Accepted risk: {@link #INPUT_JOB_INFO_ALLOWED_CLASSES} and {@link
  * #OUTPUT_JOB_INFO_ALLOWED_CLASSES} include {@code ArrayList} and {@code HashMap}, so a crafted
@@ -45,7 +50,9 @@ import java.util.Objects;
  * time exponential in its depth computing hash codes. A per-stream depth limit isn't used because
  * BigQuery allows 15 levels of nested STRUCT fields and each level adds about 3 levels of depth to
  * the serialized schema ({@code HCatFieldSchema} -> {@code HCatSchema} -> {@code ArrayList}), so a
- * limit low enough to help would break Pig and HCatalog jobs on deeply nested tables.
+ * limit low enough to help would break Pig and HCatalog jobs on deeply nested tables. Reaching this
+ * code with a crafted value requires a session that can SET HCatalog properties (which already
+ * allows worse), since table properties are rejected before any query runs.
  */
 public class HCatalogObjectInputStream extends ObjectInputStream {
 
