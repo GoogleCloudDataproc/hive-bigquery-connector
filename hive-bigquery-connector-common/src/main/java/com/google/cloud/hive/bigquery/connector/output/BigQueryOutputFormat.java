@@ -16,12 +16,16 @@
 package com.google.cloud.hive.bigquery.connector.output;
 
 import com.google.cloud.hive.bigquery.connector.JobDetails;
+import com.google.cloud.hive.bigquery.connector.StorageHandlerCheck;
 import com.google.cloud.hive.bigquery.connector.config.HiveBigQueryConfig;
+import com.google.cloud.hive.bigquery.connector.config.TablePropertiesValidator;
 import com.google.cloud.hive.bigquery.connector.output.direct.DirectRecordWriter;
 import com.google.cloud.hive.bigquery.connector.output.indirect.IndirectAvroRecordWriter;
+import com.google.cloud.hive.bigquery.connector.utils.JobUtils;
 import com.google.cloud.hive.bigquery.connector.utils.hcatalog.HCatalogUtils;
 import java.io.IOException;
 import java.util.Properties;
+import java.util.SortedSet;
 import org.apache.hadoop.fs.FileSystem;
 import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.hive.ql.exec.FileSinkOperator.RecordWriter;
@@ -47,16 +51,41 @@ public class BigQueryOutputFormat
   public org.apache.hadoop.mapred.RecordWriter<NullWritable, Writable> getRecordWriter(
       FileSystem fileSystem, JobConf jobConf, String hmsDbTableName, Progressable progressable)
       throws IOException {
+    // Hive always calls getHiveRecordWriter(), which checks the output table's own properties. Only
+    // HCatalog calls this method (DefaultOutputFormatContainer.getRecordWriter), so it can only
+    // check the job configuration: HCatalog copies the storage handler's job properties, but not
+    // the table properties, into it. Must run before anything builds credentials from, or
+    // deserializes, the job configuration.
+    StorageHandlerCheck.check(jobConf);
+    StorageHandlerCheck.checkWriteCredentialsDigest(jobConf);
     if (HCatalogUtils.isHCatalogOutputJob(jobConf)) {
       OutputJobInfo outputJobInfo = HCatalogUtils.getHCatalogOutputJobInfo(jobConf);
-      hmsDbTableName =
-          String.format("%s.%s", outputJobInfo.getDatabaseName(), outputJobInfo.getTableName());
+      String dbName = outputJobInfo.getDatabaseName();
+      String tableName = outputJobInfo.getTableName();
+      JobUtils.validatePathSegment(dbName, "HCatalog database name");
+      JobUtils.validatePathSegment(tableName, "HCatalog table name");
+      hmsDbTableName = String.format("%s.%s", dbName, tableName);
     }
+    return createRecordWriter(jobConf, hmsDbTableName);
+  }
+
+  private org.apache.hadoop.mapred.RecordWriter<NullWritable, Writable> createRecordWriter(
+      JobConf jobConf, String hmsDbTableName) throws IOException {
     if (hmsDbTableName == null) {
       throw new RuntimeException("properties do not have a hive table name");
     }
     JobDetails jobDetails = JobDetails.readJobDetailsFile(jobConf, hmsDbTableName);
-    if (jobDetails.getWriteMethod().equals(HiveBigQueryConfig.WRITE_METHOD_INDIRECT)) {
+    if (jobDetails == null) {
+      throw new IllegalArgumentException("Job details file is empty or invalid");
+    }
+    StorageHandlerCheck.check(jobDetails.getTableProperties());
+    SortedSet<String> deniedKeys =
+        TablePropertiesValidator.findDeniedKeys(jobDetails.getTableProperties());
+    if (!deniedKeys.isEmpty()) {
+      throw new IllegalArgumentException(
+          TablePropertiesValidator.readWriteErrorMessage(hmsDbTableName, deniedKeys));
+    }
+    if (jobDetails.getValidatedWriteMethod().equals(HiveBigQueryConfig.WRITE_METHOD_INDIRECT)) {
       return new IndirectAvroRecordWriter(jobConf, jobDetails);
     } else {
       return new DirectRecordWriter(jobConf, jobDetails);
@@ -72,7 +101,11 @@ public class BigQueryOutputFormat
       Properties properties,
       Progressable progressable)
       throws IOException {
-    return (RecordWriter) getRecordWriter(null, jobConf, properties.getProperty("name"), null);
+    // Hive passes the output table's properties here. The job configuration may instead hold the
+    // properties of an input table, so it can't be used to check the output table.
+    StorageHandlerCheck.check(properties);
+    StorageHandlerCheck.checkWriteCredentialsDigest(jobConf);
+    return (RecordWriter) createRecordWriter(jobConf, properties.getProperty("name"));
   }
 
   @Override

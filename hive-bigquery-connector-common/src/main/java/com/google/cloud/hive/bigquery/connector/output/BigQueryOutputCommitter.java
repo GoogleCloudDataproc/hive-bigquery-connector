@@ -15,22 +15,45 @@
  */
 package com.google.cloud.hive.bigquery.connector.output;
 
+import com.google.cloud.hive.bigquery.connector.StorageHandlerCheck;
 import java.io.IOException;
 import org.apache.hadoop.mapred.JobContext;
 import org.apache.hadoop.mapred.OutputCommitter;
 import org.apache.hadoop.mapred.TaskAttemptContext;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /** Output committer compatible with the old "mapred" Hadoop API. */
 public class BigQueryOutputCommitter extends OutputCommitter {
 
+  private static final Logger LOG = LoggerFactory.getLogger(BigQueryOutputCommitter.class);
+
+  // With MapReduce, the job configuration that the committer gets isn't free of table properties:
+  // when Hive submits the job, it checks the output specs of every table the job writes, which
+  // copies each output table's properties into the job configuration where they aren't set yet. So
+  // another output table of the same query can set credential settings there. The output table's
+  // credentials digest job property always wins over those copies, so commitJob fails closed unless
+  // it is present and matches, while abortJob skips connector cleanup if it is missing or changed.
+
   @Override
   public void commitJob(JobContext jobContext) throws IOException {
+    StorageHandlerCheck.checkWriteCredentialsDigest(jobContext.getJobConf());
     OutputCommitterUtils.commitJob(jobContext.getJobConf());
     super.commitJob(jobContext);
   }
 
   @Override
   public void abortJob(JobContext jobContext, int status) throws IOException {
+    try {
+      StorageHandlerCheck.checkWriteCredentialsDigest(jobContext.getJobConf());
+    } catch (IllegalArgumentException e) {
+      // Don't use the job configuration's credentials to clean up. The message lists key names
+      // only.
+      LOG.warn(
+          "Skipping the BigQuery connector's cleanup after the job failed: {}", e.getMessage());
+      super.abortJob(jobContext, status);
+      return;
+    }
     OutputCommitterUtils.abortJob(jobContext.getJobConf());
     super.abortJob(jobContext, status);
   }
